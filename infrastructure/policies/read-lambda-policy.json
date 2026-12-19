@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadApprovedClearAirTablesAndIndexesOnly",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+        "dynamodb:BatchGetItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}/index/CityObservedIndex",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}/index/CatalogPartitionIndex",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${MEASUREMENTS_TABLE}"
+      ]
+    },
+    {
+      "Sid": "WriteReadLambdaCloudWatchLogsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-south-1:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/clearair-${ENVIRONMENT}-get-*",
+        "arn:aws:logs:ap-south-1:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/clearair-${ENVIRONMENT}-get-*:*"
+      ]
+    }
+  ]
+}

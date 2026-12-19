@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClearAirStations",
+  "description": "DynamoDB item schema for monitoring station metadata, coordinates, attribution, and latest channel snapshots.",
+  "type": "object",
+  "required": [
+    "stationId",
+    "countryCode",
+    "code",
+    "name",
+    "city",
+    "region",
+    "environmentType",
+    "coordinates",
+    "latestPm25",
+    "latestPm10",
+    "unit",
+    "lastObservedAt",
+    "lastObservedAtKey",
+    "lastIngestedAt",
+    "isSimulated"
+  ],
+  "properties": {
+    "stationId": { "type": "string", "description": "Partition Key (e.g. openaq-2860223)" },
+    "countryCode": { "type": "string", "description": "CatalogPartitionIndex HASH key (e.g. IN)" },
+    "city": { "type": "string", "description": "CityObservedIndex HASH key (e.g. New Delhi)" },
+    "lastObservedAtKey": {
+      "type": "string",
+      "description": "GSI RANGE key: canonical UTC ISO-8601 observation timestamp, or 0000-UNAVAILABLE when missing"
+    },
+    "code": { "type": "string" },
+    "name": { "type": "string" },
+    "region": { "type": "string" },
+    "environmentType": {
+      "type": "string",
+      "enum": ["Urban Core", "Campus", "Industrial Corridor", "Coastal", "Tech Park"]
+    },
+    "coordinates": {
+      "type": "object",
+      "required": ["lat", "lng"],
+      "properties": {
+        "lat": { "type": "number" },
+        "lng": { "type": "number" }
+      }
+    },
+    "latestPm25": { "type": ["number", "null"] },
+    "latestPm10": { "type": ["number", "null"] },
+    "unit": { "type": "string", "const": "µg/m³" },
+    "lastObservedAt": { "type": "string" },
+    "pm25ObservedAt": { "type": ["string", "null"] },
+    "pm10ObservedAt": { "type": ["string", "null"] },
+    "lastIngestedAt": { "type": "string" },
+    "pm25DeltaPercent": { "type": ["number", "null"] },
+    "pm10DeltaPercent": { "type": ["number", "null"] },
+    "isSimulated": { "type": "boolean" },
+    "openaqLocationId": { "type": "integer" },
+    "attribution": {
+      "type": "object",
+      "properties": {
+        "providerName": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "license": { "type": "string" },
+        "attributionUrl": { "type": "string" }
+      }
+    },
+    "sensors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "parameterName", "mappedPollutant", "unit", "lastObservedAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "openaqSensorId": { "type": "integer" },
+          "openaqLocationId": { "type": "integer" },
+          "parameterName": { "type": "string" },
+          "mappedPollutant": { "type": "string", "enum": ["pm25", "pm10", "other"] },
+          "unit": { "type": "string" },
+          "lastObservedAt": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "latestMeasurements": { "type": "array" }
+  }
+}

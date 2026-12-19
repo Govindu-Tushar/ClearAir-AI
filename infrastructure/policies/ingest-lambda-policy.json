@@ -1,0 +1,42 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOpenAQSecretOnly",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "arn:aws:secretsmanager:ap-south-1:${AWS_ACCOUNT_ID}:secret:clearair/openaq-api-key-*"
+    },
+    {
+      "Sid": "QueryAndWriteApprovedDynamoDBTables",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:Query",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:BatchWriteItem"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}/index/CityObservedIndex",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${STATIONS_TABLE}/index/CatalogPartitionIndex",
+        "arn:aws:dynamodb:ap-south-1:${AWS_ACCOUNT_ID}:table/${MEASUREMENTS_TABLE}"
+      ]
+    },
+    {
+      "Sid": "WriteOwnCloudWatchLogsOnly",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-south-1:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/clearair-${ENVIRONMENT}-ingest-openaq",
+        "arn:aws:logs:ap-south-1:${AWS_ACCOUNT_ID}:log-group:/aws/lambda/clearair-${ENVIRONMENT}-ingest-openaq:*"
+      ]
+    }
+  ]
+}

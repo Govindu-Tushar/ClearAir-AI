@@ -1,0 +1,53 @@
+
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js build outputs
+/.next/
+/out/
+/build
+/dist
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# AWS credentials, API keys & local passcode files
+.aws/
+*aws-credentials*
+*.local.json
+*passcode*.local*
+*.secret
+*.key
+*.p12
+*.pfx
+
+# TypeScript & test scratch artifacts
+*.tsbuildinfo
+next-env.d.ts
+.tmp-tests/
+.tmp-tsconfig.test.json
+
+# Testing and coverage
+/coverage/
+/playwright-report/
+/test-results/
+
+# AWS SAM & Amplify local files
+.amplify/
+.aws-sam/
+infrastructure/samconfig.toml
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.pem

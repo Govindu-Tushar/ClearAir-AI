@@ -1,0 +1,874 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ClearAir AI - Phase 5.2 AWS SAM Infrastructure and DynamoDB Foundation (ap-south-1).
+  Defines DynamoDB tables, TTL retention, Secrets Manager placeholder, CloudWatch
+  log groups, and least-privilege IAM roles/policies for Phase 5.3+ backend services.
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment environment suffix for IAM roles and log groups.
+
+  TargetRegion:
+    Type: String
+    Default: ap-south-1
+    AllowedValues:
+      - ap-south-1
+    Description: Preferred AWS deployment region (Mumbai).
+
+  StationsTableName:
+    Type: String
+    Default: ClearAirStations
+    Description: DynamoDB table name for monitoring station metadata and latest channel summaries.
+
+  MeasurementsTableName:
+    Type: String
+    Default: ClearAirMeasurements
+    Description: DynamoDB table name for sensor measurements partitioned by station and pollutant.
+
+  OpenAQSecretName:
+    Type: String
+    Default: clearair/openaq-api-key
+    Description: Secrets Manager secret name holding the OpenAQ v3 API key (entered post-provision).
+
+  OpenAQBaseUrl:
+    Type: String
+    Default: https://api.openaq.org/v3
+    Description: Upstream OpenAQ v3 API base URL stored alongside the API key in Secrets Manager.
+
+  MeasurementTtlDays:
+    Type: Number
+    Default: 90
+    MinValue: 7
+    MaxValue: 3650
+    Description: Retention window (days) used by ingestion lambdas when computing expiresAtEpoch.
+
+  CloudWatchLogRetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues:
+      - 1
+      - 3
+      - 5
+      - 7
+      - 14
+      - 30
+    Description: Cost-controlled CloudWatch log retention in days.
+
+  IngestionTargetStationCount:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 100
+    Description: Maximum recently active Indian stations refreshed per scheduled telemetry run.
+
+  IngestionScheduleExpression:
+    Type: String
+    Default: rate(30 minutes)
+    Description: EventBridge schedule expression for Phase 5.3 telemetry ingestion.
+
+  AllowedCorsOrigins:
+    Type: String
+    Default: http://localhost:3000
+    Description: >
+      Comma-separated explicit CORS allowlist evaluated by Lambda runtime responses.
+      When Phase 7 adds AWS Amplify, include both the Amplify domain and localhost
+      here (for example, https://main.d123.amplifyapp.com,http://localhost:3000).
+
+  PrimaryCorsOrigin:
+    Type: String
+    Default: http://localhost:3000
+    Description: >
+      Single static CORS origin used by API Gateway REST preflight (OPTIONS) and
+      GatewayResponses (DEFAULT_4XX/DEFAULT_5XX). API Gateway mock responses do not
+      dynamically evaluate multiple origins; set this to the production Amplify URL
+      during Phase 7 deployment.
+
+  BedrockModelId:
+    Type: String
+    Default: in.anthropic.claude-haiku-4-5-20251001-v1:0
+    AllowedPattern: "^in\\..+$"
+    Description: >
+      Verified India-geographic Bedrock inference profile ID for Phase 6.2
+      (routes strictly to ap-south-1 and ap-south-2; never APAC or global).
+
+  BedrockRegion:
+    Type: String
+    Default: ap-south-1
+    AllowedValues:
+      - ap-south-1
+    Description: Amazon Bedrock Runtime API region (Mumbai).
+
+  BedrockMaxTokens:
+    Type: Number
+    Default: 700
+    MinValue: 100
+    MaxValue: 700
+    Description: Hard cap on generated assistant output tokens per request.
+
+  ApiThrottleRateLimit:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 1000
+    Description: >
+      API Gateway stage steady-state rate limit (requests/sec). Stage throttling
+      helps blunt burst traffic but is not a per-user spending cap.
+
+  ApiThrottleBurstLimit:
+    Type: Number
+    Default: 20
+    MinValue: 1
+    MaxValue: 2000
+    Description: API Gateway stage burst limit across REST API methods.
+
+  AssistantThrottleRateLimit:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 100
+    Description: >
+      Route-specific steady-state throttle (requests/sec) for POST /assistant/query.
+      Rate limits mitigate spikes but are not a guaranteed monthly spending cap.
+
+  AssistantThrottleBurstLimit:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    MaxValue: 200
+    Description: Route-specific burst limit for POST /assistant/query.
+
+  AssistantReservedConcurrency:
+    Type: Number
+    Default: 3
+    MinValue: -1
+    MaxValue: 100
+    Description: >
+      Optional reserved concurrent executions for ClearAirAssistantFunction
+      (recommended: 3; set 0 to disable assistant immediately; set -1 to omit
+      ReservedConcurrentExecutions if account concurrency headroom does not permit it).
+
+  AssistantPasscodeSecretName:
+    Type: String
+    Default: clearair/assistant-passcode
+    Description: >
+      Secrets Manager secret holding the server-side demo passcode for
+      POST /assistant/query (replace PLACEHOLDER_ONLY post-deploy).
+
+Conditions:
+  UseAssistantReservedConcurrency: !Not [!Equals [!Ref AssistantReservedConcurrency, -1]]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures:
+      - arm64
+    MemorySize: 256
+    Timeout: 10
+    Tracing: PassThrough
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # 1. DynamoDB Table 1: Monitoring Stations + Lightweight List GSIs
+  # ---------------------------------------------------------------------------
+  ClearAirStationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref StationsTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: stationId
+          AttributeType: S
+        - AttributeName: city
+          AttributeType: S
+        - AttributeName: countryCode
+          AttributeType: S
+        - AttributeName: lastObservedAtKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: stationId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: CityObservedIndex
+          KeySchema:
+            - AttributeName: city
+              KeyType: HASH
+            - AttributeName: lastObservedAtKey
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - code
+              - name
+              - region
+              - environmentType
+              - coordinates
+              - latestPm25
+              - latestPm10
+              - unit
+              - lastObservedAt
+              - pm25ObservedAt
+              - pm10ObservedAt
+              - lastIngestedAt
+              - pm25DeltaPercent
+              - pm10DeltaPercent
+              - isSimulated
+              - openaqLocationId
+              - attribution
+        - IndexName: CatalogPartitionIndex
+          KeySchema:
+            - AttributeName: countryCode
+              KeyType: HASH
+            - AttributeName: lastObservedAtKey
+              KeyType: RANGE
+          Projection:
+            ProjectionType: INCLUDE
+            NonKeyAttributes:
+              - city
+              - code
+              - name
+              - region
+              - environmentType
+              - coordinates
+              - latestPm25
+              - latestPm10
+              - unit
+              - lastObservedAt
+              - pm25ObservedAt
+              - pm10ObservedAt
+              - lastIngestedAt
+              - pm25DeltaPercent
+              - pm10DeltaPercent
+              - isSimulated
+              - openaqLocationId
+              - attribution
+
+  # ---------------------------------------------------------------------------
+  # 2. DynamoDB Table 2: Time-Series Sensor Measurements with 90-Day TTL
+  # ---------------------------------------------------------------------------
+  ClearAirMeasurementsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Ref MeasurementsTableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: stationPollutantKey
+          AttributeType: S
+        - AttributeName: observedAtSensorKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: stationPollutantKey
+          KeyType: HASH
+        - AttributeName: observedAtSensorKey
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: expiresAtEpoch
+        Enabled: true
+
+  # ---------------------------------------------------------------------------
+  # 3. Secrets Manager Placeholder (Replace PLACEHOLDER_ONLY post-deploy)
+  # ---------------------------------------------------------------------------
+  OpenAQApiKeySecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref OpenAQSecretName
+      Description: OpenAQ v3 API credentials for ClearAir AI ingestion Lambda (replace placeholder manually).
+      SecretString: !Sub '{"OPENAQ_API_KEY":"PLACEHOLDER_ONLY","OPENAQ_BASE_URL":"${OpenAQBaseUrl}"}'
+
+  AssistantPasscodeSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref AssistantPasscodeSecretName
+      Description: Server-side demo passcode for ClearAir AI live Bedrock assistant (replace PLACEHOLDER_ONLY manually).
+      SecretString: '{"ASSISTANT_DEMO_PASSCODE":"PLACEHOLDER_ONLY"}'
+
+  # ---------------------------------------------------------------------------
+  # 4. Cost-Controlled CloudWatch Log Groups (7-day default retention)
+  # ---------------------------------------------------------------------------
+  IngestLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-ingest-openaq
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  ReadStationsLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-get-stations
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  ReadStationDetailLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-get-station-detail
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  ReadStationHistoryLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-get-station-history
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  ReadAggregateSeriesLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-get-aggregate-series
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  ReadAlertsLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-get-alerts
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  AssistantLambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/clearair-${EnvironmentName}-assistant-query
+      RetentionInDays: !Ref CloudWatchLogRetentionDays
+
+  # ---------------------------------------------------------------------------
+  # 5. Least-Privilege IAM Foundation (Prepared for Phase 5.3 & 5.4 Lambdas)
+  # ---------------------------------------------------------------------------
+  IngestLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub clearair-${EnvironmentName}-ingest-lambda-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub clearair-${EnvironmentName}-ingest-least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadOpenAQSecretOnly
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref OpenAQApiKeySecret
+              - Sid: WriteApprovedClearAirTables
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:BatchWriteItem
+                Resource:
+                  - !GetAtt ClearAirStationsTable.Arn
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CityObservedIndex
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CatalogPartitionIndex
+                  - !GetAtt ClearAirMeasurementsTable.Arn
+              - Sid: WriteOwnCloudWatchLogsOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt IngestLambdaLogGroup.Arn
+                  - !Sub ${IngestLambdaLogGroup.Arn}:*
+
+  ReadLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub clearair-${EnvironmentName}-read-lambda-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub clearair-${EnvironmentName}-read-least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadApprovedClearAirTablesAndIndexes
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:BatchGetItem
+                Resource:
+                  - !GetAtt ClearAirStationsTable.Arn
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CityObservedIndex
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CatalogPartitionIndex
+                  - !GetAtt ClearAirMeasurementsTable.Arn
+              - Sid: WriteReadLambdaCloudWatchLogsOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt ReadStationsLambdaLogGroup.Arn
+                  - !Sub ${ReadStationsLambdaLogGroup.Arn}:*
+                  - !GetAtt ReadStationDetailLambdaLogGroup.Arn
+                  - !Sub ${ReadStationDetailLambdaLogGroup.Arn}:*
+                  - !GetAtt ReadStationHistoryLambdaLogGroup.Arn
+                  - !Sub ${ReadStationHistoryLambdaLogGroup.Arn}:*
+                  - !GetAtt ReadAggregateSeriesLambdaLogGroup.Arn
+                  - !Sub ${ReadAggregateSeriesLambdaLogGroup.Arn}:*
+                  - !GetAtt ReadAlertsLambdaLogGroup.Arn
+                  - !Sub ${ReadAlertsLambdaLogGroup.Arn}:*
+
+  EventBridgeInvokeIngestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub clearair-${EnvironmentName}-eventbridge-invoke-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub clearair-${EnvironmentName}-invoke-ingest-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeOnlyIngestionLambda
+                Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource:
+                  - !Sub arn:${AWS::Partition}:lambda:${TargetRegion}:${AWS::AccountId}:function:clearair-${EnvironmentName}-ingest-openaq
+                  - !Sub arn:${AWS::Partition}:lambda:${TargetRegion}:${AWS::AccountId}:function:clearair-${EnvironmentName}-ingest-openaq:*
+
+  AssistantLambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub clearair-${EnvironmentName}-assistant-lambda-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: !Sub clearair-${EnvironmentName}-assistant-least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeIndiaClaudeHaiku45InferenceProfileOnly
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${BedrockRegion}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+                  - arn:aws:bedrock:ap-south-1::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
+                  - arn:aws:bedrock:ap-south-2::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
+              - Sid: ReadAssistantPasscodeSecretOnly
+                Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref AssistantPasscodeSecret
+              - Sid: ReadApprovedClearAirTablesAndIndexesOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt ClearAirStationsTable.Arn
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CityObservedIndex
+                  - !Sub ${ClearAirStationsTable.Arn}/index/CatalogPartitionIndex
+                  - !GetAtt ClearAirMeasurementsTable.Arn
+              - Sid: WriteAssistantLambdaCloudWatchLogsOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !GetAtt AssistantLambdaLogGroup.Arn
+                  - !Sub ${AssistantLambdaLogGroup.Arn}:*
+
+  # ---------------------------------------------------------------------------
+  # 6. Amazon API Gateway (REST API - Explicitly Scoped CORS, No Paid Cache)
+  # ---------------------------------------------------------------------------
+  ClearAirRestApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub clearair-${EnvironmentName}-api
+      StageName: !Ref EnvironmentName
+      CacheClusterEnabled: false
+      MethodSettings:
+        - HttpMethod: "*"
+          ResourcePath: "/*"
+          ThrottlingRateLimit: !Ref ApiThrottleRateLimit
+          ThrottlingBurstLimit: !Ref ApiThrottleBurstLimit
+        - HttpMethod: "POST"
+          ResourcePath: "/~1assistant~1query"
+          ThrottlingRateLimit: !Ref AssistantThrottleRateLimit
+          ThrottlingBurstLimit: !Ref AssistantThrottleBurstLimit
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization,X-ClearAir-Passcode'"
+        AllowOrigin: !Sub "'${PrimaryCorsOrigin}'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${PrimaryCorsOrigin}'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization,X-ClearAir-Passcode'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: !Sub "'${PrimaryCorsOrigin}'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization,X-ClearAir-Passcode'"
+              Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+
+  # ---------------------------------------------------------------------------
+  # 7. AWS Lambda Functions (Node.js 22.x ARM64, Least-Privilege Roles)
+  # ---------------------------------------------------------------------------
+  IngestOpenAQFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-ingest-openaq
+      CodeUri: functions/
+      Handler: ingest-openaq.handler
+      MemorySize: 512
+      # Up to 8 paginated /locations + 30 /latest + ~60 sensor requests at max
+      # concurrency 3 (~33 waves) plus 429 cooldown checks and DynamoDB writes.
+      Timeout: 180
+      Role: !GetAtt IngestLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref IngestLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          MEASUREMENTS_TABLE: !Ref ClearAirMeasurementsTable
+          OPENAQ_SECRET_ARN: !Ref OpenAQApiKeySecret
+          INGESTION_TARGET_COUNT: !Ref IngestionTargetStationCount
+          MEASUREMENT_TTL_DAYS: !Ref MeasurementTtlDays
+      Events:
+        ScheduledTelemetryIngestion:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub clearair-${EnvironmentName}-openaq-ingest-30m
+            Description: Scheduled OpenAQ v3 ingestion for top 30 recently active Indian stations.
+            ScheduleExpression: !Ref IngestionScheduleExpression
+            RoleArn: !GetAtt EventBridgeInvokeIngestRole.Arn
+            RetryPolicy:
+              MaximumRetryAttempts: 1
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/ingest-openaq.ts
+        External:
+          - "@aws-sdk/*"
+
+  GetStationsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-get-stations
+      CodeUri: functions/
+      Handler: get-stations.handler
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ReadLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReadStationsLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        GetStationsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /stations
+            Method: GET
+        GetCitiesApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /cities
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/get-stations.ts
+        External:
+          - "@aws-sdk/*"
+
+  GetStationDetailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-get-station-detail
+      CodeUri: functions/
+      Handler: get-station-detail.handler
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ReadLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReadStationDetailLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        GetStationDetailApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /stations/{stationId}
+            Method: GET
+        GetLatestMeasurementsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /measurements/latest
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/get-station-detail.ts
+        External:
+          - "@aws-sdk/*"
+
+  GetStationHistoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-get-station-history
+      CodeUri: functions/
+      Handler: get-station-history.handler
+      MemorySize: 256
+      Timeout: 15
+      Role: !GetAtt ReadLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReadStationHistoryLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          MEASUREMENTS_TABLE: !Ref ClearAirMeasurementsTable
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        GetStationHistoryApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /stations/{stationId}/history
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/get-station-history.ts
+        External:
+          - "@aws-sdk/*"
+
+  GetAggregateSeriesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-get-aggregate-series
+      CodeUri: functions/
+      Handler: get-aggregate-series.handler
+      MemorySize: 512
+      Timeout: 15
+      Role: !GetAtt ReadLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReadAggregateSeriesLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          MEASUREMENTS_TABLE: !Ref ClearAirMeasurementsTable
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        GetAggregateSeriesApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /measurements/aggregate
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/get-aggregate-series.ts
+        External:
+          - "@aws-sdk/*"
+
+  GetAlertsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-get-alerts
+      CodeUri: functions/
+      Handler: get-alerts.handler
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ReadLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReadAlertsLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        GetAlertsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /alerts
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/get-alerts.ts
+        External:
+          - "@aws-sdk/*"
+
+  ClearAirAssistantFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub clearair-${EnvironmentName}-assistant-query
+      CodeUri: functions/
+      Handler: assistant-query.handler
+      MemorySize: 256
+      Timeout: 30
+      ReservedConcurrentExecutions: !If
+        - UseAssistantReservedConcurrency
+        - !Ref AssistantReservedConcurrency
+        - !Ref AWS::NoValue
+      Role: !GetAtt AssistantLambdaExecutionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref AssistantLambdaLogGroup
+      Environment:
+        Variables:
+          DATA_REGION: !Ref TargetRegion
+          STATIONS_TABLE: !Ref ClearAirStationsTable
+          MEASUREMENTS_TABLE: !Ref ClearAirMeasurementsTable
+          ASSISTANT_PASSCODE_SECRET_ARN: !Ref AssistantPasscodeSecret
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REGION: !Ref BedrockRegion
+          BEDROCK_MAX_TOKENS: !Ref BedrockMaxTokens
+          ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
+      Events:
+        AssistantQueryApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ClearAirRestApi
+            Path: /assistant/query
+            Method: POST
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: es2022
+        Sourcemap: true
+        EntryPoints:
+          - handlers/assistant-query.ts
+
+Outputs:
+  ClearAirApiEndpoint:
+    Description: Base URL for ClearAir AI Amazon API Gateway REST API
+    Value: !Sub https://${ClearAirRestApi}.execute-api.${TargetRegion}.amazonaws.com/${EnvironmentName}
+  DeploymentRegion:
+    Description: Target AWS region for ClearAir AI backend resources
+    Value: !Ref TargetRegion
+
+  StationsTableName:
+    Description: ClearAirStations DynamoDB table name
+    Value: !Ref ClearAirStationsTable
+
+  StationsTableArn:
+    Description: ClearAirStations DynamoDB table ARN
+    Value: !GetAtt ClearAirStationsTable.Arn
+
+  MeasurementsTableName:
+    Description: ClearAirMeasurements DynamoDB table name
+    Value: !Ref ClearAirMeasurementsTable
+
+  MeasurementsTableArn:
+    Description: ClearAirMeasurements DynamoDB table ARN
+    Value: !GetAtt ClearAirMeasurementsTable.Arn
+
+  OpenAQSecretArn:
+    Description: ARN of the Secrets Manager secret for OpenAQ credentials (value not exposed)
+    Value: !Ref OpenAQApiKeySecret
+
+  AssistantPasscodeSecretArn:
+    Description: ARN of the Secrets Manager secret for the assistant demo passcode (value not exposed)
+    Value: !Ref AssistantPasscodeSecret
+
+  IngestLambdaRoleArn:
+    Description: Least-privilege IAM role ARN for the Phase 5.3 ingestion Lambda
+    Value: !GetAtt IngestLambdaExecutionRole.Arn
+
+  ReadLambdaRoleArn:
+    Description: Least-privilege IAM role ARN for Phase 5.4 read Lambdas
+    Value: !GetAtt ReadLambdaExecutionRole.Arn
+
+  AssistantLambdaRoleArn:
+    Description: Least-privilege IAM role ARN for the Phase 6.2 Bedrock assistant Lambda
+    Value: !GetAtt AssistantLambdaExecutionRole.Arn
+
+  BedrockInferenceProfileConfig:
+    Description: Verified India-geographic Bedrock inference profile ID and region
+    Value: !Sub "${BedrockModelId} (${BedrockRegion})"
+
+  EventBridgeInvokeRoleArn:
+    Description: Least-privilege IAM role ARN for EventBridge Scheduler to invoke ingestion
+    Value: !GetAtt EventBridgeInvokeIngestRole.Arn
+
+  MeasurementRetentionDays:
+    Description: Configured DynamoDB TTL retention period (days)
+    Value: !Ref MeasurementTtlDays
+
+  LogRetentionDays:
+    Description: Configured CloudWatch log retention period (days)
+    Value: !Ref CloudWatchLogRetentionDays
+
+  IngestionScheduleConfig:
+    Description: Planned EventBridge schedule and active-station cap for Phase 5.3
+    Value: !Sub "${IngestionScheduleExpression} | top ${IngestionTargetStationCount} active Indian stations"

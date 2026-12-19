@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ClearAirMeasurements",
+  "description": "DynamoDB item schema for historical environmental measurements with composite sort key and 90-day TTL.",
+  "type": "object",
+  "required": [
+    "stationPollutantKey",
+    "observedAtSensorKey",
+    "stationId",
+    "pollutant",
+    "value",
+    "unit",
+    "originalUnit",
+    "observedAt",
+    "ingestedAt",
+    "sensorId",
+    "isMissing",
+    "isSimulated",
+    "expiresAtEpoch"
+  ],
+  "properties": {
+    "stationPollutantKey": {
+      "type": "string",
+      "description": "Partition Key: ${stationId}#${pollutant} (e.g. openaq-2860223#pm25)"
+    },
+    "observedAtSensorKey": {
+      "type": "string",
+      "description": "Sort Key: ${observedAt}#${sensorId}#${measurementId} preserving sub-hourly readings and idempotency"
+    },
+    "stationId": { "type": "string" },
+    "pollutant": { "type": "string", "enum": ["pm25", "pm10", "other"] },
+    "value": { "type": ["number", "null"], "description": "Numeric observation; null denotes missing reading (never 0)" },
+    "unit": { "type": "string" },
+    "originalUnit": { "type": "string" },
+    "originalParameter": { "type": "string" },
+    "isUnitCompatible": { "type": "boolean" },
+    "observedAt": { "type": "string", "description": "Actual environmental observation timestamp (UTC ISO-8601)" },
+    "ingestedAt": { "type": "string", "description": "Ingestion pipeline execution timestamp (UTC ISO-8601)" },
+    "sensorId": { "type": "string" },
+    "measurementId": { "type": "string" },
+    "openaqLocationId": { "type": "integer" },
+    "openaqSensorId": { "type": "integer" },
+    "isMissing": { "type": "boolean" },
+    "isSimulated": { "type": "boolean" },
+    "attribution": {
+      "type": "object",
+      "properties": {
+        "providerName": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "license": { "type": "string" },
+        "attributionUrl": { "type": "string" }
+      }
+    },
+    "expiresAtEpoch": {
+      "type": "integer",
+      "description": "DynamoDB TTL attribute in Unix epoch seconds (default observedAt + 90 days)"
+    }
+  }
+}

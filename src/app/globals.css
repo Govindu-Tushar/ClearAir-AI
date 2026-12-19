@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+:root,
+html[data-theme="deep-navy"] {
+  --ca-bg: #060d1b;
+  --ca-bg-elevated: #0b162a;
+  --ca-surface: #0f1d35;
+  --ca-surface-muted: #152645;
+  --ca-border: rgba(56, 189, 248, 0.14);
+  --ca-border-strong: rgba(56, 189, 248, 0.28);
+  --ca-text: #f1f5f9;
+  --ca-text-muted: #94a3b8;
+  --ca-accent-cyan: #22d3ee;
+  --ca-accent-teal: #2dd4bf;
+}
+
+html[data-theme="midnight-slate"] {
+  --ca-bg: #090d16;
+  --ca-bg-elevated: #111827;
+  --ca-surface: #161f30;
+  --ca-surface-muted: #1f2937;
+  --ca-border: rgba(148, 163, 184, 0.16);
+  --ca-border-strong: rgba(45, 212, 191, 0.32);
+  --ca-text: #f8fafc;
+  --ca-text-muted: #9ca3af;
+  --ca-accent-cyan: #38bdf8;
+  --ca-accent-teal: #14b8a6;
+}
+
+html[data-theme="clean-daylight"] {
+  --ca-bg: #f1f5f9;
+  --ca-bg-elevated: #ffffff;
+  --ca-surface: #ffffff;
+  --ca-surface-muted: #e2e8f0;
+  --ca-border: rgba(15, 23, 42, 0.12);
+  --ca-border-strong: rgba(8, 145, 178, 0.32);
+  --ca-text: #0f172a;
+  --ca-text-muted: #475569;
+  --ca-accent-cyan: #0891b2;
+  --ca-accent-teal: #0d9488;
+}
+
+@layer base {
+  * {
+    border-color: var(--ca-border);
+  }
+
+  body {
+    background-color: var(--ca-bg);
+    color: var(--ca-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Subtle environmental grid backdrop */
+.ca-app-backdrop {
+  background-color: var(--ca-bg);
+  background-image:
+    radial-gradient(ellipse 80% 50% at 15% -10%, rgba(34, 211, 238, 0.08), transparent 60%),
+    radial-gradient(ellipse 60% 40% at 85% 0%, rgba(45, 212, 191, 0.06), transparent 55%);
+}
+
+.ca-card {
+  background-color: var(--ca-surface);
+  border: 1px solid var(--ca-border);
+  box-shadow: 0 1px 2px rgba(2, 6, 23, 0.35);
+}
+
+.ca-card-elevated {
+  background-color: var(--ca-bg-elevated);
+  border: 1px solid var(--ca-border);
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.38);
+}
+
+/* Leaflet map container overrides for ClearAir AI */
+.leaflet-container {
+  background: #071122;
+  font-family: inherit;
+}
+
+.clearair-leaflet-popup .leaflet-popup-content-wrapper {
+  background: #0b162a;
+  color: #f1f5f9;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(2, 6, 23, 0.65);
+}
+
+.clearair-leaflet-popup .leaflet-popup-tip {
+  background: #0b162a;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.clearair-leaflet-popup .leaflet-popup-close-button {
+  color: #94a3b8;
+}
+
+.clearair-leaflet-popup .leaflet-popup-close-button:hover {
+  color: #22d3ee;
+}

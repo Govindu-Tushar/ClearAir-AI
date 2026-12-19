@@ -1,0 +1,42 @@
+# Copy this file to infrastructure/samconfig.toml when deploying in a future phase.
+# Never commit real AWS account IDs, secret keys, or tokens.
+version = 0.1
+
+[default]
+[default.global.parameters]
+stack_name = "clearair-ai-foundation-dev"
+region = "ap-south-1"
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+stack_name = "clearair-ai-foundation-dev"
+resolve_s3 = true
+s3_prefix = "clearair-ai-foundation-dev"
+region = "ap-south-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_NAMED_IAM"
+parameter_overrides = [
+  "EnvironmentName=dev",
+  "TargetRegion=ap-south-1",
+  "StationsTableName=ClearAirStations",
+  "MeasurementsTableName=ClearAirMeasurements",
+  "OpenAQSecretName=clearair/openaq-api-key",
+  "OpenAQBaseUrl=https://api.openaq.org/v3",
+  "MeasurementTtlDays=90",
+  "CloudWatchLogRetentionDays=7",
+  "IngestionTargetStationCount=30",
+  "IngestionScheduleExpression=\"rate(30 minutes)\"",
+  "AllowedCorsOrigins=http://localhost:3000",
+  "PrimaryCorsOrigin=http://localhost:3000",
+  "BedrockModelId=in.anthropic.claude-haiku-4-5-20251001-v1:0",
+  "BedrockRegion=ap-south-1",
+  "BedrockMaxTokens=700",
+  "ApiThrottleRateLimit=10",
+  "ApiThrottleBurstLimit=20",
+  "AssistantThrottleRateLimit=1",
+  "AssistantThrottleBurstLimit=3",
+  "AssistantReservedConcurrency=3",
+  "AssistantPasscodeSecretName=clearair/assistant-passcode"
+]
