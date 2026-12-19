@@ -4,16 +4,16 @@ version = 0.1
 
 [default]
 [default.global.parameters]
-stack_name = "clearair-ai-foundation-dev"
+stack_name = "clearair-ai"
 region = "ap-south-1"
 
 [default.validate.parameters]
 lint = true
 
 [default.deploy.parameters]
-stack_name = "clearair-ai-foundation-dev"
+stack_name = "clearair-ai"
 resolve_s3 = true
-s3_prefix = "clearair-ai-foundation-dev"
+s3_prefix = "clearair-ai"
 region = "ap-south-1"
 confirm_changeset = true
 capabilities = "CAPABILITY_NAMED_IAM"
@@ -28,6 +28,7 @@ parameter_overrides = [
   "CloudWatchLogRetentionDays=7",
   "IngestionTargetStationCount=30",
   "IngestionScheduleExpression=\"rate(30 minutes)\"",
+  "IngestionScheduleState=DISABLED",
   "AllowedCorsOrigins=http://localhost:3000",
   "PrimaryCorsOrigin=http://localhost:3000",
   "BedrockModelId=in.anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -37,6 +38,8 @@ parameter_overrides = [
   "ApiThrottleBurstLimit=20",
   "AssistantThrottleRateLimit=1",
   "AssistantThrottleBurstLimit=3",
-  "AssistantReservedConcurrency=3",
-  "AssistantPasscodeSecretName=clearair/assistant-passcode"
+  # Use 3 when account ConcurrentExecutions > 10; use -1 if account limit is 10
+  "AssistantReservedConcurrency=-1",
+  "AssistantPasscodeSecretName=clearair/assistant-passcode",
+  "AssistantProvider=analytics"
 ]

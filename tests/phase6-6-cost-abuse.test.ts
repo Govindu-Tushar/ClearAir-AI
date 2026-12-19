@@ -229,6 +229,7 @@ test("Phase 6.6: Authorized request retrieves secret from Secrets Manager, passe
       },
     }),
     {
+      assistantProvider: "bedrock",
       secretsClient,
       ddb: {
         async send() {

@@ -31,6 +31,7 @@ const handleAssistantQueryRequest = (
   deps: AssistantHandlerDeps = {}
 ) =>
   rawHandleAssistantQueryRequest(event, {
+    assistantProvider: "bedrock",
     expectedPasscode: TEST_DEMO_PASSCODE,
     ...deps,
   });

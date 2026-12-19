@@ -194,7 +194,7 @@ export function ChatWindow() {
         error: {
           title: "Demo Passcode Required",
           message:
-            "Enter your authorized demo passcode below before querying the live Bedrock assistant.",
+            "Enter your authorized demo passcode below before querying the live AWS assistant.",
           canRetry: false,
         },
       });
@@ -254,19 +254,19 @@ export function ChatWindow() {
   const modeBadgeLabel = isSimulatedMode
     ? "Simulated · Demo Mode"
     : isBedrockConnected
-      ? "Bedrock · Grounded API"
+      ? "AWS · Grounded API"
       : "Live OpenAQ · Local";
 
   const subtitleLabel = isSimulatedMode
-    ? "Simulated demo responses · Switch to API mode for AWS Bedrock"
+    ? "Simulated demo responses · Switch to API mode for AWS telemetry analysis"
     : isBedrockConnected
-      ? "Amazon Bedrock (Claude Haiku 4.5 India CRIS) grounded in DynamoDB telemetry"
-      : "Local OpenAQ telemetry summary · Configure NEXT_PUBLIC_CLEARAIR_API_URL for Bedrock";
+      ? "AWS API Gateway assistant grounded in DynamoDB telemetry (AWS Analytics Engine default)"
+      : "Local OpenAQ telemetry summary · Configure NEXT_PUBLIC_CLEARAIR_API_URL for AWS backend";
 
   const loadingLabel = isSimulatedMode
     ? "Analyzing demonstration station telemetry..."
     : isBedrockConnected
-      ? "Querying grounded Bedrock telemetry..."
+      ? "Running AWS Analytics Engine telemetry analysis..."
       : "Analyzing live OpenAQ telemetry...";
 
   return (
@@ -418,8 +418,8 @@ export function ChatWindow() {
                 setPasscodeState({ mode: dataMode, value: e.target.value })
               }
               autoComplete="off"
-              placeholder="Enter demo passcode to authorize live Bedrock queries..."
-              aria-label="Live Bedrock demo passcode"
+              placeholder="Enter demo passcode to authorize AWS assistant queries..."
+              aria-label="Live AWS assistant demo passcode"
               className="h-7 min-w-[200px] flex-1 border-0 bg-transparent px-1 text-xs focus-visible:ring-0"
               disabled={isLoading}
             />

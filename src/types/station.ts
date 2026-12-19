@@ -1,6 +1,7 @@
 import type {
   DailyObservation,
   FreshnessEvaluation,
+  FreshnessLevel,
   Measurement,
   Pollutant,
   SensorMetadata,
@@ -103,6 +104,19 @@ export interface DiurnalAveragePoint {
   avg: number | null;
 }
 
+export interface ActivityStationComparisonItem {
+  stationId: string;
+  stationName: string;
+  city: string;
+  value: number | null;
+  unit: "µg/m³";
+  freshnessStatus: FreshnessLevel;
+  freshnessLabel: string;
+  excludedFromRecommendation: boolean;
+  reasoning: string;
+  isSelected: boolean;
+}
+
 export interface ActivityRecommendation {
   activity: ActivityType;
   station: StationWithFreshness;
@@ -116,4 +130,8 @@ export interface ActivityRecommendation {
   /** Explicit safeguard: historical & observed only, never a predictive forecast */
   isForecast: false;
   limitationsNote: string;
+  stationAlternatives?: ActivityStationComparisonItem[];
+  excludedStaleStationsCount?: number;
+  comparisonReasoning?: string;
+  uncertaintyNotice?: string;
 }

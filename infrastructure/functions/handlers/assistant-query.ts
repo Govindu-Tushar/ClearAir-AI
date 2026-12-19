@@ -2,9 +2,14 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import type { AwsClientLike } from "../lib/aws-clients";
 import {
+  AWS_ANALYTICS_PROVIDER_LABEL,
+  generateAnalyticsAssistantResponse,
+} from "../lib/analytics-assistant";
+import {
   retrieveGroundedTelemetryContext,
   TelemetryContextError,
   type AssistantIntent,
+  type GroundedTelemetryResult,
   type VerifiedTelemetrySource,
 } from "../lib/assistant-context";
 import {
@@ -29,6 +34,8 @@ export const MAX_HISTORY_TURNS = 6;
 export const MAX_HISTORY_TURN_LENGTH = 2000;
 export const MAX_BODY_BYTES = 32_768;
 export const PASSCODE_HEADER_NAME = "x-clearair-passcode";
+export type AssistantProviderMode = "analytics" | "bedrock";
+export const DEFAULT_ASSISTANT_PROVIDER: AssistantProviderMode = "analytics";
 export const ASSISTANT_PROVIDER_LABEL =
   "Amazon Bedrock · Claude Haiku 4.5 (India CRIS)";
 
@@ -64,6 +71,7 @@ export type TelemetryContextBuilder = (input: {
 }) => Promise<TelemetryGroundingContext>;
 
 export interface AssistantHandlerDeps {
+  assistantProvider?: string;
   bedrockClient?: AwsClientLike;
   bedrockConfig?: Partial<BedrockRuntimeConfig>;
   ddb?: AwsClientLike;
@@ -75,6 +83,24 @@ export interface AssistantHandlerDeps {
   telemetryContextBuilder?: TelemetryContextBuilder;
   logger?: (line: string) => void;
   requestIdGenerator?: () => string;
+}
+
+export function resolveAssistantProvider(
+  override?: string
+): AssistantProviderMode {
+  const raw = (
+    override ??
+    process.env.ASSISTANT_PROVIDER ??
+    DEFAULT_ASSISTANT_PROVIDER
+  )
+    .trim()
+    .toLowerCase();
+  if (raw === "analytics" || raw === "bedrock") {
+    return raw;
+  }
+  throw new Error(
+    `Unsupported ASSISTANT_PROVIDER "${raw}". Expected "analytics" or "bedrock".`
+  );
 }
 
 export function extractPasscodeHeader(
@@ -316,6 +342,7 @@ function logAssistantMetadata(
   logger: (line: string) => void,
   metadata: {
     requestId: string;
+    provider?: AssistantProviderMode;
     modelId: string;
     region: string;
     statusCode: number;
@@ -364,12 +391,35 @@ export async function handleAssistantQueryRequest(
     randomUUID();
   const config = getBedrockConfig(deps.bedrockConfig);
 
-  // Enforce demo passcode authorization BEFORE any body parsing, DynamoDB read, or Bedrock invocation
+  let provider: AssistantProviderMode;
+  try {
+    provider = resolveAssistantProvider(deps.assistantProvider);
+  } catch {
+    logAssistantMetadata(logger, {
+      requestId,
+      modelId: "unconfigured",
+      region: config.region,
+      statusCode: 500,
+      outcome: "invalid_provider_config",
+    });
+    return errorResponse(
+      500,
+      "INVALID_PROVIDER_CONFIG",
+      "Assistant provider configuration is invalid on the server.",
+      origin
+    );
+  }
+
+  const activeModelLabel =
+    provider === "analytics" ? AWS_ANALYTICS_PROVIDER_LABEL : config.modelId;
+
+  // Enforce demo passcode authorization BEFORE any body parsing, DynamoDB read, or model invocation
   const providedPasscode = extractPasscodeHeader(event);
   if (!providedPasscode) {
     logAssistantMetadata(logger, {
       requestId,
-      modelId: config.modelId,
+      provider,
+      modelId: activeModelLabel,
       region: config.region,
       statusCode: 401,
       outcome: "unauthorized_missing_passcode",
@@ -377,7 +427,7 @@ export async function handleAssistantQueryRequest(
     return errorResponse(
       401,
       "ASSISTANT_AUTH_REQUIRED",
-      "A valid demo access passcode is required to query the live Bedrock assistant.",
+      "A valid demo access passcode is required to query the ClearAir AWS assistant.",
       origin
     );
   }
@@ -400,7 +450,8 @@ export async function handleAssistantQueryRequest(
   } catch {
     logAssistantMetadata(logger, {
       requestId,
-      modelId: config.modelId,
+      provider,
+      modelId: activeModelLabel,
       region: config.region,
       statusCode: 503,
       outcome: "auth_not_configured",
@@ -408,7 +459,7 @@ export async function handleAssistantQueryRequest(
     return errorResponse(
       503,
       "ASSISTANT_AUTH_NOT_CONFIGURED",
-      "Live Bedrock assistant authorization is not configured on the server yet.",
+      "Live ClearAir assistant authorization is not configured on the server yet.",
       origin
     );
   }
@@ -416,7 +467,8 @@ export async function handleAssistantQueryRequest(
   if (!verifyPasscodeTimingSafe(providedPasscode, expectedPasscode)) {
     logAssistantMetadata(logger, {
       requestId,
-      modelId: config.modelId,
+      provider,
+      modelId: activeModelLabel,
       region: config.region,
       statusCode: 401,
       outcome: "unauthorized_invalid_passcode",
@@ -434,7 +486,8 @@ export async function handleAssistantQueryRequest(
     const statusCode = validation.statusCode ?? 400;
     logAssistantMetadata(logger, {
       requestId,
-      modelId: config.modelId,
+      provider,
+      modelId: activeModelLabel,
       region: config.region,
       statusCode,
       outcome: "validation_error",
@@ -443,9 +496,12 @@ export async function handleAssistantQueryRequest(
   }
 
   const { prompt, history, selectedCity, selectedStationId } = validation.data;
+  const startedAt = Date.now();
 
   try {
     let grounding: TelemetryGroundingContext;
+    let fullGroundedResult: GroundedTelemetryResult | undefined;
+
     if (deps.telemetryContextBuilder) {
       grounding = await deps.telemetryContextBuilder({
         prompt,
@@ -453,7 +509,7 @@ export async function handleAssistantQueryRequest(
         selectedStationId,
       });
     } else {
-      const retrieved = await retrieveGroundedTelemetryContext(
+      fullGroundedResult = await retrieveGroundedTelemetryContext(
         {
           prompt,
           selectedCity,
@@ -467,12 +523,63 @@ export async function handleAssistantQueryRequest(
         }
       );
       grounding = {
-        telemetryAttached: retrieved.hasVerifiedTelemetry,
-        intent: retrieved.classification.intent,
-        stationCount: retrieved.stations.length,
-        sources: retrieved.sources,
-        systemNotice: retrieved.contextPromptBlock,
+        telemetryAttached: fullGroundedResult.hasVerifiedTelemetry,
+        intent: fullGroundedResult.classification.intent,
+        stationCount: fullGroundedResult.stations.length,
+        sources: fullGroundedResult.sources,
+        systemNotice: fullGroundedResult.contextPromptBlock,
       };
+    }
+
+    if (provider === "analytics") {
+      const syntheticGrounded: GroundedTelemetryResult = fullGroundedResult ?? {
+        classification: {
+          intent: grounding.intent ?? "general_air_quality_question",
+          pollutantFocus: "both",
+          requestedStationIds: selectedStationId ? [selectedStationId] : [],
+          requestedCity: selectedCity,
+          timeframeHours: 24,
+          isExcessiveTimeframeRequested: false,
+          isAmbiguous: false,
+        },
+        sources: grounding.sources,
+        stations: [],
+        notFoundStationIds: [],
+        alerts: [],
+        histories: [],
+        contextPromptBlock: grounding.systemNotice,
+        hasVerifiedTelemetry: grounding.telemetryAttached,
+      };
+
+      const analyticsResult = generateAnalyticsAssistantResponse({
+        prompt,
+        grounding: syntheticGrounded,
+      });
+
+      logAssistantMetadata(logger, {
+        requestId,
+        provider: "analytics",
+        modelId: AWS_ANALYTICS_PROVIDER_LABEL,
+        region: config.region,
+        statusCode: 200,
+        outcome: "ok",
+        intent: grounding.intent,
+        retrievedStationCount: grounding.stationCount,
+        sourceCount: grounding.sources.length,
+        historyTurnCount: history.length,
+        promptLength: prompt.length,
+        latencyMs: Date.now() - startedAt,
+      });
+
+      const body: AssistantFoundationResponse = {
+        content: analyticsResult.content,
+        sources: grounding.sources,
+        isSimulated: false,
+        providerLabel: AWS_ANALYTICS_PROVIDER_LABEL,
+        requestId,
+      };
+
+      return jsonResponse(200, body, origin);
     }
 
     const systemPrompt = buildAssistantSystemPrompt(grounding);
@@ -492,6 +599,7 @@ export async function handleAssistantQueryRequest(
 
     logAssistantMetadata(logger, {
       requestId,
+      provider: "bedrock",
       modelId: bedrockResult.modelId,
       region: bedrockResult.region,
       statusCode: 200,

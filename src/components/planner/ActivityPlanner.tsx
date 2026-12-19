@@ -405,12 +405,17 @@ export function ActivityPlanner() {
               {recommendation.cleanestHours.length > 0 ? (
                 <div className="mt-3 rounded-lg border border-teal-400/25 bg-teal-500/8 p-3 text-xs">
                   <span className="font-semibold text-teal-300">
-                    Lowest Observed Hours on {recommendation.dateKey}:
+                    Relatively Lower Observed Hours on {recommendation.dateKey}
+                    :
                   </span>{" "}
                   <span className="font-mono text-[var(--ca-text)]">
                     {recommendation.cleanestHours
                       .map((h) => `${h.hourLabel} (${h.value} µg/m³)`)
                       .join(" · ")}
+                  </span>
+                  <span className="mt-1 block text-[11px] text-[var(--ca-text-muted)]">
+                    Lower observed concentrations do not guarantee outdoor
+                    conditions are safe.
                   </span>
                 </div>
               ) : (
@@ -498,6 +503,54 @@ export function ActivityPlanner() {
           </Card>
         </div>
       ) : null}
+
+      {recommendation?.stationAlternatives &&
+        recommendation.stationAlternatives.length > 0 && (
+          <Card>
+            <CardHeader>
+              <CardTitle>
+                Monitoring Station Exposure Comparison (
+                {recommendation.pollutant.shortLabel})
+              </CardTitle>
+              <CardDescription>
+                {recommendation.comparisonReasoning}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {recommendation.stationAlternatives.map((item) => (
+                <div
+                  key={item.stationId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ca-border)] bg-[var(--ca-bg-elevated)] px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-medium text-[var(--ca-text)]">
+                      {item.stationName}{" "}
+                      <span className="font-normal text-[var(--ca-text-muted)]">
+                        · {item.city}
+                      </span>
+                      {item.isSelected && (
+                        <span className="ml-2 rounded-full border border-cyan-400/30 bg-cyan-500/15 px-2 py-0.5 text-[10px] text-cyan-200">
+                          Selected
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--ca-text-muted)]">
+                      {item.reasoning}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-xs text-[var(--ca-text)]">
+                      {item.value !== null
+                        ? `${item.value} ${item.unit}`
+                        : "Unavailable"}
+                    </span>
+                    <FreshnessBadge freshness={item.freshnessStatus} compact />
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
 
       <div className="flex items-start gap-2.5 rounded-xl border border-[var(--ca-border)] bg-[var(--ca-surface)] px-4 py-3 text-xs text-[var(--ca-text-muted)]">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />

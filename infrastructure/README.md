@@ -193,3 +193,35 @@ npm test
    - Force-delete Secrets Manager secrets `clearair/openaq-api-key` and `clearair/assistant-passcode` (`aws secretsmanager delete-secret --force-delete-without-recovery`).
    - Delete any Amplify app if hosted in Phase 7.
 5. **Monitor AWS Spending:** Configure AWS Budgets email alerts and review **AWS Cost Explorer** + **AWS Billing -> Bills** (`ap-south-1`) filtered by service (`Amazon Bedrock`, `Amazon DynamoDB`, `AWS Secrets Manager`, `Amazon API Gateway`, `AWS Lambda`, `Amazon CloudWatch`).
+
+---
+
+## 9. Phase 6.7 Bedrock-Independent Provider & AWS Free Plan Compatibility
+
+### A. Configurable `ASSISTANT_PROVIDER`
+- **Default (`analytics`):** `ClearAirAssistantFunction` routes `POST /assistant/query` to `AWS Analytics Engine` (`infrastructure/functions/lib/analytics-assistant.ts`), performing **zero** Bedrock calls while reusing `assistant-context.ts`, DynamoDB `ClearAirStations`/`ClearAirMeasurements` queries, intent classification, deterministic source attribution, statistical trend/moving-average/anomaly/short-term-estimate logic, and passcode verification.
+- **Optional (`bedrock`):** Passing `AssistantProvider=bedrock` deploys `AssistantBedrockInvokePolicy` (`UseBedrockProvider` condition) and enables `BEDROCK_MODEL_ID`, `BEDROCK_REGION`, and `BEDROCK_MAX_TOKENS`.
+
+### B. AWS Free Plan Compatibility Audit
+1. **CloudFormation (`AWS::Serverless-2016-10-31`) & SAM CLI:** Free to orchestrate native `AWS::*` resources; only provisioned resources incur billing.
+2. **S3 Deployment Artifacts (`sam deploy --resolve-s3`):** Uses an S3 bucket for Lambda bundles (7 esbuild zips < 10 MB total). Counts against S3 5 GB / request allowances or promotional credits.
+3. **Lambda (`nodejs22.x`, `arm64`):** Covered by free-tier / account credits, **but** low new-account concurrency quotas (e.g. 10 total) may reject `ReservedConcurrentExecutions: 3`; override with `AssistantReservedConcurrency=-1` if needed.
+4. **API Gateway REST & DynamoDB (`PAY_PER_REQUEST`) & CloudWatch Logs (`7-day retention`):** Supported on Free Plan via credits/allowances.
+5. **EventBridge Scheduler (`ScheduleV2`):** Includes 14M Always-Free invocations/month; `rate(30 minutes)` uses ~1,440/month.
+6. **Secrets Manager (`OpenAQApiKeySecret`, `AssistantPasscodeSecret`):** **No permanent free tier** (~$0.40/secret/month + API calls); consumes Free Plan promotional credits and stops/closes if credits expire.
+7. **Amazon Bedrock:** **Blocked on this Free Plan account** (`ResourceNotFoundException` on Anthropic form and `ValidationException: Operation not allowed` on Nova 2 Lite). Keeping `AssistantProvider=analytics` avoids Bedrock blockers entirely.
+8. **AWS Amplify Hosting (Phase 7):** Optional; if Free Plan restricts SSR compute or exceeds credits, run Next.js locally against API Gateway (`NEXT_PUBLIC_CLEARAIR_API_URL`) or host statically where appropriate.
+
+### C. Local SAM Testing Alternative (Without Cloud Deployment)
+When cloud deployment is unavailable or blocked:
+```powershell
+# 1. Validate and build locally
+sam validate --lint --template infrastructure/template.yaml
+sam build --template infrastructure/template.yaml
+
+# 2. Local API simulation with Docker (when Docker Desktop is running)
+sam local start-api --region ap-south-1 --env-vars local-env.json
+# Or invoke a single function locally with an event fixture:
+sam local invoke ClearAirAssistantFunction --event tests/fixtures/assistant-event.json
+```
+*(In `local-env.json`, supply local `ASSISTANT_PROVIDER=analytics`, `ASSISTANT_DEMO_PASSCODE`, and local/DynamoDB-Local endpoint without committing secrets.)*

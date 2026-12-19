@@ -27,6 +27,7 @@ import type {
 import type {
   ActivityHourlyPoint,
   ActivityRecommendation,
+  ActivityStationComparisonItem,
   ActivityType,
   DiurnalAveragePoint,
   EnvironmentalInsight,
@@ -405,14 +406,12 @@ class UnifiedAnalyticsService implements AnalyticsService {
     thresholds?: Partial<FreshnessThresholds>;
     signal?: AbortSignal;
   }): Promise<ActivityRecommendation | null> {
+    const allStations = await this.stationSvc.getStations({ thresholds, signal });
     const station =
       (await this.stationSvc.getStationById(stationId, {
         thresholds,
         signal,
-      })) ??
-      (
-        await this.stationSvc.getStations({ thresholds, signal })
-      )[0];
+      })) ?? allStations[0];
     if (!station) return null;
 
     const history = await this.measurementSvc.getStationHistory(station.id, {
@@ -470,19 +469,122 @@ class UnifiedAnalyticsService implements AnalyticsService {
       channelFreshness.status === "stale" ||
       channelFreshness.status === "unavailable";
 
-    const cleanestHours = isChannelStaleOrMissing
-      ? []
-      : hourlyPoints
-          .filter(
-            (h): h is ActivityHourlyPoint & { value: number } =>
-              h.value !== null
-          )
-          .sort((a, b) => a.value - b.value)
-          .slice(0, 3);
+    const dateStats = computeSeriesStats(hourlyPoints.map((h) => h.value));
+
+    const cleanestHours =
+      isChannelStaleOrMissing || dateStats.validCount === 0
+        ? []
+        : hourlyPoints
+            .filter(
+              (h): h is ActivityHourlyPoint & { value: number } =>
+                h.value !== null
+            )
+            .sort((a, b) => a.value - b.value)
+            .slice(0, 3);
+
+    // Compare monitoring stations (prefer same city; include network peers when needed)
+    const cityPeers = allStations.filter((s) => s.city === station.city);
+    const candidatePool =
+      cityPeers.length >= 2
+        ? cityPeers
+        : allStations.slice(0, 12);
+
+    const withSelected = candidatePool.some((s) => s.id === station.id)
+      ? candidatePool
+      : [station, ...candidatePool.slice(0, 11)];
+
+    let excludedStaleStationsCount = 0;
+    const mappedAlternatives: ActivityStationComparisonItem[] = withSelected.map(
+      (peer) => {
+        const peerFresh =
+          pollutant === "pm25" ? peer.pm25Freshness : peer.pm10Freshness;
+        const peerVal = getStationPollutantValue(peer, pollutant);
+        const excluded =
+          peerFresh.status === "stale" ||
+          peerFresh.status === "unavailable" ||
+          peerVal === null;
+        if (excluded) {
+          excludedStaleStationsCount += 1;
+        }
+        const reasoning = excluded
+          ? `Excluded from current activity ranking (${peerFresh.label.toLowerCase()} ${POLLUTANTS[pollutant].shortLabel} channel).`
+          : `${peerFresh.label} ${POLLUTANTS[pollutant].shortLabel} (${formatRelativeMinutes(peerFresh.ageMinutes)})${peerFresh.status === "delayed" ? " — delayed telemetry lag noted" : ""}.`;
+
+        return {
+          stationId: peer.id,
+          stationName: peer.name,
+          city: peer.city,
+          value: peerVal,
+          unit: peer.unit,
+          freshnessStatus: peerFresh.status,
+          freshnessLabel: peerFresh.label,
+          excludedFromRecommendation: excluded,
+          reasoning,
+          isSelected: peer.id === station.id,
+        };
+      }
+    );
+
+    const eligibleStations = mappedAlternatives
+      .filter((a) => !a.excludedFromRecommendation && a.value !== null)
+      .sort((a, b) => {
+        if (a.freshnessStatus !== b.freshnessStatus) {
+          return a.freshnessStatus === "fresh" ? -1 : 1;
+        }
+        return (a.value ?? Number.MAX_SAFE_INTEGER) - (b.value ?? Number.MAX_SAFE_INTEGER);
+      });
+
+    const excludedList = mappedAlternatives
+      .filter((a) => a.excludedFromRecommendation)
+      .slice(0, 2);
+
+    const stationAlternatives = [...eligibleStations.slice(0, 4), ...excludedList];
+
+    const lowestStation = eligibleStations[0];
+    const pollutantLabel = POLLUTANTS[pollutant].shortLabel;
+
+    const comparisonReasoning = isChannelStaleOrMissing
+      ? `${station.name} has a ${channelFreshness.label.toLowerCase()} ${pollutantLabel} channel and is excluded from current activity recommendations.${
+          lowestStation
+            ? ` Compare fresher stations such as ${lowestStation.stationName} (${lowestStation.city}: ${lowestStation.value} µg/m³, ${lowestStation.freshnessLabel}).`
+            : " No fresh or delayed comparison stations are available for this pollutant."
+        }`
+      : `${
+          lowestStation
+            ? `Among ${eligibleStations.length} current/delayed station(s) (${excludedStaleStationsCount} stale/unavailable excluded), ${lowestStation.stationName} (${lowestStation.city}) shows the lowest observed ${pollutantLabel} (${lowestStation.value} µg/m³, ${lowestStation.freshnessLabel}).`
+            : `No comparable current ${pollutantLabel} stations were available.`
+        }${
+          cleanestHours.length > 0
+            ? ` On ${targetDate}, relatively lower ${pollutantLabel} levels occurred around ${cleanestHours
+                .map((h) => `${h.hourLabel} (${h.value} µg/m³)`)
+                .join(", ")}.`
+            : ""
+        }`;
+
+    const uncertaintyReasons: string[] = [];
+    if (dateStats.validCount < 6) {
+      uncertaintyReasons.push(
+        `Only ${dateStats.validCount} valid hourly reading(s) observed on ${targetDate} (insufficient daily coverage).`
+      );
+    }
+    if (dateStats.missingCount > 0) {
+      uncertaintyReasons.push(
+        `${dateStats.missingCount} hourly slot(s) are missing/unavailable on ${targetDate}.`
+      );
+    }
+    if (channelFreshness.status === "delayed") {
+      uncertaintyReasons.push(
+        `Selected channel is delayed (${formatRelativeMinutes(channelFreshness.ageMinutes)}) and not real-time live.`
+      );
+    }
+    uncertaintyReasons.push(
+      "Observed concentrations reflect past measurements only and relatively lower periods never guarantee that outdoor activity is safe."
+    );
+    const uncertaintyNotice = uncertaintyReasons.join(" ");
 
     const limitationsNote = isChannelStaleOrMissing
-      ? `The ${POLLUTANTS[pollutant].shortLabel} channel for ${station.name} is ${channelFreshness.label.toLowerCase()} (${channelFreshness.description}). ClearAir AI refuses to generate activity window recommendations from missing or stale data.`
-      : "ClearAir AI analyzes observed and historical diurnal patterns only. It does not predict or forecast future pollution levels without a trained meteorological forecasting model.";
+      ? `The ${pollutantLabel} channel for ${station.name} is ${channelFreshness.label.toLowerCase()} (${channelFreshness.description}). ClearAir AI excludes stale/unavailable channels and never guarantees outdoor activity safety.`
+      : `ClearAir AI compares observed and historical diurnal patterns only (no atmospheric forecasting model). ${uncertaintyNotice}`;
 
     return {
       activity,
@@ -493,9 +595,13 @@ class UnifiedAnalyticsService implements AnalyticsService {
       hourlyPoints,
       diurnalPattern,
       cleanestHours,
-      dateStats: computeSeriesStats(hourlyPoints.map((h) => h.value)),
+      dateStats,
       isForecast: false,
       limitationsNote,
+      stationAlternatives,
+      excludedStaleStationsCount,
+      comparisonReasoning,
+      uncertaintyNotice,
     };
   }
 }

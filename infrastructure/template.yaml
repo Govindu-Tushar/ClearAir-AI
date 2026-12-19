@@ -73,6 +73,16 @@ Parameters:
     Default: rate(30 minutes)
     Description: EventBridge schedule expression for Phase 5.3 telemetry ingestion.
 
+  IngestionScheduleState:
+    Type: String
+    Default: DISABLED
+    AllowedValues:
+      - ENABLED
+      - DISABLED
+    Description: >
+      EventBridge Scheduler state. Keep DISABLED during initial stack creation
+      until OpenAQApiKeySecret is populated with a valid OpenAQ key, then enable.
+
   AllowedCorsOrigins:
     Type: String
     Default: http://localhost:3000
@@ -161,8 +171,20 @@ Parameters:
       Secrets Manager secret holding the server-side demo passcode for
       POST /assistant/query (replace PLACEHOLDER_ONLY post-deploy).
 
+  AssistantProvider:
+    Type: String
+    Default: analytics
+    AllowedValues:
+      - analytics
+      - bedrock
+    Description: >
+      Backend assistant intelligence provider. "analytics" (default) uses
+      deterministic DynamoDB telemetry + statistical intelligence with zero Bedrock
+      dependencies; "bedrock" enables Amazon Bedrock Converse API when authorized.
+
 Conditions:
   UseAssistantReservedConcurrency: !Not [!Equals [!Ref AssistantReservedConcurrency, -1]]
+  UseBedrockProvider: !Equals [!Ref AssistantProvider, bedrock]
 
 Globals:
   Function:
@@ -471,14 +493,6 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: InvokeIndiaClaudeHaiku45InferenceProfileOnly
-                Effect: Allow
-                Action:
-                  - bedrock:InvokeModel
-                Resource:
-                  - !Sub arn:${AWS::Partition}:bedrock:${BedrockRegion}:${AWS::AccountId}:inference-profile/${BedrockModelId}
-                  - arn:aws:bedrock:ap-south-1::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
-                  - arn:aws:bedrock:ap-south-2::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
               - Sid: ReadAssistantPasscodeSecretOnly
                 Effect: Allow
                 Action:
@@ -502,6 +516,25 @@ Resources:
                 Resource:
                   - !GetAtt AssistantLambdaLogGroup.Arn
                   - !Sub ${AssistantLambdaLogGroup.Arn}:*
+
+  AssistantBedrockInvokePolicy:
+    Type: AWS::IAM::Policy
+    Condition: UseBedrockProvider
+    Properties:
+      PolicyName: !Sub clearair-${EnvironmentName}-assistant-bedrock-conditional
+      Roles:
+        - !Ref AssistantLambdaExecutionRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: InvokeIndiaClaudeHaiku45InferenceProfileOnly
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+            Resource:
+              - !Sub arn:${AWS::Partition}:bedrock:${BedrockRegion}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+              - arn:aws:bedrock:ap-south-1::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
+              - arn:aws:bedrock:ap-south-2::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0
 
   # ---------------------------------------------------------------------------
   # 6. Amazon API Gateway (REST API - Explicitly Scoped CORS, No Paid Cache)
@@ -570,6 +603,7 @@ Resources:
             Name: !Sub clearair-${EnvironmentName}-openaq-ingest-30m
             Description: Scheduled OpenAQ v3 ingestion for top 30 recently active Indian stations.
             ScheduleExpression: !Ref IngestionScheduleExpression
+            State: !Ref IngestionScheduleState
             RoleArn: !GetAtt EventBridgeInvokeIngestRole.Arn
             RetryPolicy:
               MaximumRetryAttempts: 1
@@ -789,9 +823,10 @@ Resources:
           STATIONS_TABLE: !Ref ClearAirStationsTable
           MEASUREMENTS_TABLE: !Ref ClearAirMeasurementsTable
           ASSISTANT_PASSCODE_SECRET_ARN: !Ref AssistantPasscodeSecret
-          BEDROCK_MODEL_ID: !Ref BedrockModelId
-          BEDROCK_REGION: !Ref BedrockRegion
-          BEDROCK_MAX_TOKENS: !Ref BedrockMaxTokens
+          ASSISTANT_PROVIDER: !Ref AssistantProvider
+          BEDROCK_MODEL_ID: !If [UseBedrockProvider, !Ref BedrockModelId, !Ref AWS::NoValue]
+          BEDROCK_REGION: !If [UseBedrockProvider, !Ref BedrockRegion, !Ref AWS::NoValue]
+          BEDROCK_MAX_TOKENS: !If [UseBedrockProvider, !Ref BedrockMaxTokens, !Ref AWS::NoValue]
           ALLOWED_ORIGINS: !Ref AllowedCorsOrigins
       Events:
         AssistantQueryApi:
@@ -850,10 +885,15 @@ Outputs:
     Value: !GetAtt ReadLambdaExecutionRole.Arn
 
   AssistantLambdaRoleArn:
-    Description: Least-privilege IAM role ARN for the Phase 6.2 Bedrock assistant Lambda
+    Description: Least-privilege IAM role ARN for the Phase 6.2+ assistant Lambda
     Value: !GetAtt AssistantLambdaExecutionRole.Arn
 
+  AssistantProviderMode:
+    Description: Active backend intelligence provider (analytics default or bedrock)
+    Value: !Ref AssistantProvider
+
   BedrockInferenceProfileConfig:
+    Condition: UseBedrockProvider
     Description: Verified India-geographic Bedrock inference profile ID and region
     Value: !Sub "${BedrockModelId} (${BedrockRegion})"
 

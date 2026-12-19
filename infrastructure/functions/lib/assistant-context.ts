@@ -676,13 +676,13 @@ async function fetchBoundedHistoriesForStations(
         const earliest = validValues.length > 0 ? validValues[0] : null;
         const deltaPercent =
           validValues.length >= 2 &&
-          earliest !== null &&
-          latest !== null &&
-          earliest > 0
+            earliest !== null &&
+            latest !== null &&
+            earliest > 0
             ? Number((((latest - earliest) / earliest) * 100).toFixed(1))
             : null;
-        // Include up to the latest 12 chronological hourly points (or fewer if smaller window)
-        const slice = built.hourly.slice(-12);
+        // Include up to the latest 24 chronological hourly points (bounded cleanly by serializeBoundedContextPayload)
+        const slice = built.hourly.slice(-24);
         return {
           unit: st.unit,
           validHoursCount: stats.validCount,
@@ -889,12 +889,12 @@ function buildContextPromptBlock(params: {
       currentPm25StationsIncluded: currentRankablePm25.length,
       highestCurrentPm25Station: currentRankablePm25[0]
         ? {
-            stationId: currentRankablePm25[0].id,
-            stationName: sanitizeUntrustedText(currentRankablePm25[0].name),
-            value: currentRankablePm25[0].latestPm25,
-            unit: currentRankablePm25[0].unit,
-            freshness: currentRankablePm25[0].pm25Freshness.status,
-          }
+          stationId: currentRankablePm25[0].id,
+          stationName: sanitizeUntrustedText(currentRankablePm25[0].name),
+          value: currentRankablePm25[0].latestPm25,
+          unit: currentRankablePm25[0].unit,
+          freshness: currentRankablePm25[0].pm25Freshness.status,
+        }
         : null,
       currentPm10AverageUgM3: avg(
         currentRankablePm10.map((s) => s.latestPm10 as number)
@@ -902,12 +902,12 @@ function buildContextPromptBlock(params: {
       currentPm10StationsIncluded: currentRankablePm10.length,
       highestCurrentPm10Station: currentRankablePm10[0]
         ? {
-            stationId: currentRankablePm10[0].id,
-            stationName: sanitizeUntrustedText(currentRankablePm10[0].name),
-            value: currentRankablePm10[0].latestPm10,
-            unit: currentRankablePm10[0].unit,
-            freshness: currentRankablePm10[0].pm10Freshness.status,
-          }
+          stationId: currentRankablePm10[0].id,
+          stationName: sanitizeUntrustedText(currentRankablePm10[0].name),
+          value: currentRankablePm10[0].latestPm10,
+          unit: currentRankablePm10[0].unit,
+          freshness: currentRankablePm10[0].pm10Freshness.status,
+        }
         : null,
     },
     stations: stations.map((st) => ({
@@ -1009,7 +1009,7 @@ export function serializeBoundedContextPayload(
     while (
       stationsCopy.length > 1 &&
       wrap(JSON.stringify({ ...mutable, stations: stationsCopy })).length >
-        maxChars
+      maxChars
     ) {
       stationsCopy.pop();
     }

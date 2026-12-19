@@ -199,7 +199,7 @@ export function normalizeAssistantResponse(
     providerLabel:
       typeof raw.providerLabel === "string" && raw.providerLabel.trim()
         ? raw.providerLabel
-        : "Amazon Bedrock · Claude Haiku 4.5 (India CRIS)",
+        : "AWS Analytics Engine",
     ...(typeof raw.requestId === "string" && raw.requestId
       ? { requestId: raw.requestId }
       : {}),
@@ -271,10 +271,10 @@ class GroundedTelemetryAIService implements AIService {
 
   get providerLabel(): string {
     if (this.isSimulated) {
-      return "Simulated Assistant (Demo Mode — Amazon Bedrock ready)";
+      return "Simulated Assistant (Demo Mode)";
     }
     if (this.isBedrockBackendActive) {
-      return "Amazon Bedrock · Claude Haiku 4.5 (India CRIS)";
+      return "AWS Analytics Engine";
     }
     return "OpenAQ Telemetry Summary (Rule-based — AWS API URL not configured)";
   }
@@ -295,7 +295,7 @@ class GroundedTelemetryAIService implements AIService {
           isSimulated: false,
           providerLabel: this.providerLabel,
           content:
-            "Hello — I am **ClearAir Intelligence** connected to the **AWS Bedrock Assistant API** (Claude Haiku 4.5 via India CRIS, grounded in ClearAir DynamoDB telemetry).\n\nAsk about monitoring stations, PM2.5 or PM10 comparisons, historical trends, data freshness, or alerts.",
+            "Hello — I am **ClearAir Intelligence** connected to the **ClearAir AWS Assistant API** (grounded in DynamoDB telemetry via **AWS Analytics Engine** by default).\n\nAsk about monitoring stations, PM2.5 or PM10 comparisons, historical trends, statistical anomalies, short-term estimates, or alerts.",
           sources: [],
         },
       ];
@@ -583,7 +583,7 @@ export function formatAssistantRequestError(error: unknown): AssistantUiError {
       return {
         title: "AI Request Timed Out",
         message:
-          "The Bedrock assistant took too long to respond and timed out safely. You can retry your question.",
+          "The AWS assistant took too long to respond and timed out safely. You can retry your question.",
         canRetry: true,
       };
     }
