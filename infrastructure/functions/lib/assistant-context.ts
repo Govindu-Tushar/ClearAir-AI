@@ -20,6 +20,7 @@ import {
 import { normalizeStationIdParam } from "./http-response";
 
 export const MAX_CONTEXT_STATIONS = 8;
+export const MAX_HOTSPOT_STATIONS = 30;
 export const MAX_COMPARISON_STATIONS = 5;
 export const MAX_HISTORY_STATIONS = 3;
 export const DEFAULT_HISTORY_HOURS = 24;
@@ -191,12 +192,15 @@ function formatUtcAndIst(
   };
 }
 
-function extractRequestedStationIds(
-  prompt: string,
-  selectedStationId?: string
-): string[] {
+export function isCompatibleApiStationId(raw?: string | null): boolean {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return /^(?:openaq-)?\d{1,12}$/i.test(trimmed);
+}
+
+function extractExplicitPromptStationIds(prompt: string): string[] {
   const ids: string[] = [];
   const addNormalized = (raw?: string) => {
+    if (!isCompatibleApiStationId(raw)) return;
     const normalized = normalizeStationIdParam(raw);
     if (normalized && !ids.includes(normalized)) {
       ids.push(normalized);
@@ -210,14 +214,6 @@ function extractRequestedStationIds(
     /\bstation\s*(?:#|id)?\s*(\d{2,12})\b/gi
   )) {
     addNormalized(match[1]);
-  }
-
-  if (
-    selectedStationId &&
-    selectedStationId.trim().toLowerCase() !== "all" &&
-    selectedStationId.trim().toLowerCase() !== "none"
-  ) {
-    addNormalized(selectedStationId);
   }
 
   return ids.slice(0, MAX_COMPARISON_STATIONS);
@@ -328,15 +324,20 @@ export function classifyAssistantQuery(input: {
   selectedStationId?: string;
 }): ClassifiedAssistantQuery {
   const prompt = input.prompt.trim();
-  const requestedStationIds = extractRequestedStationIds(
-    prompt,
-    input.selectedStationId
-  );
+  const explicitStationIds = extractExplicitPromptStationIds(prompt);
+  const implicitStationId = isCompatibleApiStationId(input.selectedStationId)
+    ? normalizeStationIdParam(input.selectedStationId)
+    : undefined;
   const requestedCity = extractCityFromPrompt(prompt, input.selectedCity);
   const pollutantFocus = detectPollutantFocus(prompt);
   const { timeframeHours, isExcessiveTimeframeRequested } =
     detectTimeframe(prompt);
 
+  const hasDeicticStationRef =
+    /\b(this\s+station|selected\s+station|current\s+station|that\s+station|my\s+station|here)\b/i.test(
+      prompt
+    );
+  const hasExplicitCityInPrompt = Boolean(extractCityFromPrompt(prompt));
   const hasAlertsCue =
     /\b(alert|alerts|threshold|exceed|exceeds|exceeded|warning|warnings|critical|advisory|stale|delayed|delay|offline)\b/i.test(
       prompt
@@ -345,12 +346,12 @@ export function classifyAssistantQuery(input: {
     /\b(trend|trends|history|historical|past\s+\d+|last\s+\d+|over\s+time|recent\s+changes?|change\s+over|yesterday|48\s*h|7\s*d|7\s*days|24\s*h|24\s*hours)\b/i.test(
       prompt
     );
-  const hasComparisonCue =
-    /\b(compare|comparison|comparing|versus|vs\.?|between\s+stations|across\s+stations|which\s+station|higher|lower|rank|ranking|freshest)\b/i.test(
+  const hasHotspotCue =
+    /\b(hotspot|hotspots|worst|most\s+polluted|highest\s+(?:recorded\s+)?(?:pollution|pm\s*2\.?5|pm\s*10|pm|levels?|concentrations?)|peak|spikes?|cleanest)\b/i.test(
       prompt
     );
-  const hasHotspotCue =
-    /\b(hotspot|hotspots|worst|most\s+polluted|highest\s+pollution|highest\s+pm|peak|spikes?|cleanest)\b/i.test(
+  const hasComparisonCue =
+    /\b(compare|comparison|comparing|versus|vs\.?|between\s+stations|across\s+stations|which\s+station|higher|lower|rank|ranking|freshest)\b/i.test(
       prompt
     );
   const hasConditionCue =
@@ -358,17 +359,22 @@ export function classifyAssistantQuery(input: {
       prompt
     );
   const isConceptualDefinition =
-    /^(what\s+is|what\s+are|explain\s+what|how\s+does|difference\s+between|why\s+is)\b/i.test(
+    /^(what\s+is|what\s+are|what\s+does|explain|how\s+does|difference\s+between|why\s+is)\b/i.test(
       prompt
     ) &&
-    !/\b(latest|current|now|today|station|city|reading|readings|in\s+[A-Z]|24\s*h|48\s*h|7\s*d)\b/i.test(
+    explicitStationIds.length === 0 &&
+    !hasDeicticStationRef &&
+    !hasExplicitCityInPrompt &&
+    !/\b(latest|current|now|today|station|stations|monitoring|city|reading|readings|highest|worst|hotspot|hotspots|alert|alerts|in\s+[A-Z]|24\s*h|48\s*h|7\s*d)\b/i.test(
       prompt
     );
 
   let intent: AssistantIntent = "general_air_quality_question";
   let isAmbiguous = false;
 
-  if (hasAlertsCue) {
+  if (isConceptualDefinition) {
+    intent = "general_air_quality_question";
+  } else if (hasAlertsCue) {
     intent = "alert_summary";
   } else if (hasTrendCue) {
     intent = "historical_trend";
@@ -376,17 +382,48 @@ export function classifyAssistantQuery(input: {
     intent = "hotspot_analysis";
   } else if (hasComparisonCue) {
     intent = "pollution_comparison";
-  } else if (
-    requestedStationIds.length > 0 &&
-    (!isConceptualDefinition ||
-      /\b(station|this|latest|current|reading|fresh)\b/i.test(prompt))
-  ) {
+  } else if (explicitStationIds.length > 0) {
     intent = "station_lookup";
-  } else if (requestedCity && !isConceptualDefinition) {
+  } else if (hasExplicitCityInPrompt) {
     intent = "city_summary";
-  } else if (hasConditionCue && !isConceptualDefinition) {
-    intent = requestedCity ? "city_summary" : "station_lookup";
-    isAmbiguous = requestedStationIds.length === 0 && !requestedCity;
+  } else if (implicitStationId && hasConditionCue) {
+    intent = "station_lookup";
+  } else if (requestedCity) {
+    intent = "city_summary";
+  } else if (hasConditionCue) {
+    intent = "station_lookup";
+    isAmbiguous = !implicitStationId;
+  }
+
+  // Explicit prompt station IDs take strict precedence and never pull in unrelated implicit context.
+  // National hotspot, network-wide alerts/comparisons, explicit city queries (without "this station"),
+  // and general air-quality questions also ignore unrelated implicit station selections.
+  let requestedStationIds: string[] = [];
+  if (explicitStationIds.length > 0) {
+    requestedStationIds = explicitStationIds;
+  } else if (implicitStationId) {
+    const isNetworkWideHotspot =
+      intent === "hotspot_analysis" && !hasDeicticStationRef;
+    const isGeneralConcept =
+      intent === "general_air_quality_question" && !hasDeicticStationRef;
+    const isCityOnlyQuery =
+      (intent === "city_summary" || hasExplicitCityInPrompt) &&
+      !hasDeicticStationRef;
+    const isMultiStationPrompt =
+      (intent === "pollution_comparison" || intent === "alert_summary") &&
+      /\b(all\s+stations|monitoring\s+stations|across\s+stations|which\s+stations|network|cities)\b/i.test(
+        prompt
+      ) &&
+      !hasDeicticStationRef;
+
+    if (
+      !isNetworkWideHotspot &&
+      !isGeneralConcept &&
+      !isCityOnlyQuery &&
+      !isMultiStationPrompt
+    ) {
+      requestedStationIds = [implicitStationId];
+    }
   }
 
   return {
@@ -730,7 +767,8 @@ function buildDeterministicSources(
   stations: StationWithFreshness[],
   histories: HistoricalTrendEvidence[],
   pollutantFocus: "pm25" | "pm10" | "both",
-  nowMs: number
+  nowMs: number,
+  intent?: AssistantIntent
 ): VerifiedTelemetrySource[] {
   const deduped = new Map<string, VerifiedTelemetrySource>();
   const addSource = (src: VerifiedTelemetrySource) => {
@@ -741,7 +779,33 @@ function buildDeterministicSources(
     }
   };
 
-  for (const st of stations) {
+  // For hotspot/ranking prompts, prioritize stations with valid current readings in focus
+  // so source citations stay anchored to the ranked subset before filling remaining slots.
+  const orderedStations =
+    intent === "hotspot_analysis" || intent === "pollution_comparison"
+      ? [...stations].sort((a, b) => {
+          const score = (st: StationWithFreshness) => {
+            const pm25Ok =
+              pollutantFocus !== "pm10" &&
+              st.latestPm25 !== null &&
+              (st.pm25Freshness.status === "fresh" ||
+                st.pm25Freshness.status === "delayed")
+                ? (st.latestPm25 as number)
+                : -1;
+            const pm10Ok =
+              pollutantFocus !== "pm25" &&
+              st.latestPm10 !== null &&
+              (st.pm10Freshness.status === "fresh" ||
+                st.pm10Freshness.status === "delayed")
+                ? (st.latestPm10 as number)
+                : -1;
+            return Math.max(pm25Ok, pm10Ok);
+          };
+          return score(b) - score(a);
+        })
+      : stations;
+
+  for (const st of orderedStations) {
     const stationName = sanitizeUntrustedText(st.name);
     const city = sanitizeUntrustedText(st.city, 60);
     const includePm25 =
@@ -750,10 +814,10 @@ function buildDeterministicSources(
       pollutantFocus === "pm10" || pollutantFocus === "both";
 
     if (includePm25) {
+      const rawObservedAt =
+        st.pm25ObservedAt !== undefined ? st.pm25ObservedAt : st.lastObservedAt;
       const observedAt =
-        st.pm25ObservedAt !== undefined
-          ? st.pm25ObservedAt || "Unavailable"
-          : st.lastObservedAt || "Unavailable";
+        st.latestPm25 === null ? "Unavailable" : rawObservedAt || "Unavailable";
       addSource({
         stationId: st.id,
         stationName,
@@ -764,15 +828,16 @@ function buildDeterministicSources(
         valueLabel:
           st.latestPm25 !== null ? `${st.latestPm25} ${st.unit}` : "Unavailable",
         observedAt,
-        freshness: st.pm25Freshness.status,
+        freshness:
+          st.latestPm25 === null ? "unavailable" : st.pm25Freshness.status,
       });
     }
 
     if (includePm10) {
+      const rawObservedAt =
+        st.pm10ObservedAt !== undefined ? st.pm10ObservedAt : st.lastObservedAt;
       const observedAt =
-        st.pm10ObservedAt !== undefined
-          ? st.pm10ObservedAt || "Unavailable"
-          : st.lastObservedAt || "Unavailable";
+        st.latestPm10 === null ? "Unavailable" : rawObservedAt || "Unavailable";
       addSource({
         stationId: st.id,
         stationName,
@@ -783,12 +848,13 @@ function buildDeterministicSources(
         valueLabel:
           st.latestPm10 !== null ? `${st.latestPm10} ${st.unit}` : "Unavailable",
         observedAt,
-        freshness: st.pm10Freshness.status,
+        freshness:
+          st.latestPm10 === null ? "unavailable" : st.pm10Freshness.status,
       });
     }
   }
 
-  // Also ensure any retrieved historical endpoint measurement without a station-level value is attributed accurately
+  // Also ensure any retrieved historical endpoint measurement is clearly attributed as hourly aggregated telemetry
   for (const hist of histories) {
     for (const pollutant of ["pm25", "pm10"] as const) {
       const ch = hist[pollutant];
@@ -814,7 +880,7 @@ function buildDeterministicSources(
           pollutant,
           value: lastValid.value,
           unit: ch.unit,
-          valueLabel: `${lastValid.value} ${ch.unit}`,
+          valueLabel: `${lastValid.value} ${ch.unit} (latest hourly avg)`,
           observedAt: lastValid.observedAtUtc,
           freshness,
         });
@@ -881,6 +947,12 @@ function buildContextPromptBlock(params: {
     },
     notFoundStationIds,
     stationCountRetrieved: stations.length,
+    coverageScopeNotice:
+      classification.requestedCity
+        ? `Bounded query inspected up to ${stations.length} matching station(s) in ${classification.requestedCity} via CityObservedIndex.`
+        : classification.requestedStationIds.length > 0
+          ? `Targeted lookup of ${stations.length} requested station(s).`
+          : `Bounded catalog query inspected ${stations.length} recently observed stations via CatalogPartitionIndex (not an exhaustive nationwide scan).`,
     verifiedCurrentAggregates: {
       note: "Averages and rankings below include ONLY fresh or delayed valid numeric readings; stale and missing/unavailable readings are excluded.",
       currentPm25AverageUgM3: avg(
@@ -922,13 +994,17 @@ function buildContextPromptBlock(params: {
         unit: st.unit,
         isMissing: st.latestPm25 === null,
         isLive: st.pm25Freshness.isCurrent,
-        freshnessStatus: st.pm25Freshness.status,
-        freshnessLabel: st.pm25Freshness.label,
+        freshnessStatus:
+          st.latestPm25 === null ? "unavailable" : st.pm25Freshness.status,
+        freshnessLabel:
+          st.latestPm25 === null ? "Unavailable" : st.pm25Freshness.label,
         freshnessNote: st.pm25Freshness.description,
         observedAt: formatUtcAndIst(
-          st.pm25ObservedAt !== undefined
-            ? st.pm25ObservedAt
-            : st.lastObservedAt,
+          st.latestPm25 === null
+            ? null
+            : st.pm25ObservedAt !== undefined
+              ? st.pm25ObservedAt
+              : st.lastObservedAt,
           nowMs
         ),
       },
@@ -937,13 +1013,17 @@ function buildContextPromptBlock(params: {
         unit: st.unit,
         isMissing: st.latestPm10 === null,
         isLive: st.pm10Freshness.isCurrent,
-        freshnessStatus: st.pm10Freshness.status,
-        freshnessLabel: st.pm10Freshness.label,
+        freshnessStatus:
+          st.latestPm10 === null ? "unavailable" : st.pm10Freshness.status,
+        freshnessLabel:
+          st.latestPm10 === null ? "Unavailable" : st.pm10Freshness.label,
         freshnessNote: st.pm10Freshness.description,
         observedAt: formatUtcAndIst(
-          st.pm10ObservedAt !== undefined
-            ? st.pm10ObservedAt
-            : st.lastObservedAt,
+          st.latestPm10 === null
+            ? null
+            : st.pm10ObservedAt !== undefined
+              ? st.pm10ObservedAt
+              : st.lastObservedAt,
           nowMs
         ),
       },
@@ -1105,13 +1185,19 @@ export async function retrieveGroundedTelemetryContext(
           }
         }
       } else {
+        const queryLimit = classification.isAmbiguous
+          ? 5
+          : classification.intent === "hotspot_analysis" &&
+              !classification.requestedCity
+            ? MAX_HOTSPOT_STATIONS
+            : MAX_CONTEXT_STATIONS;
         stations = await fetchStationsByCityOrCatalog(
           ddb,
           stationsTableName,
           nowMs,
           {
             city: classification.requestedCity,
-            maxItems: classification.isAmbiguous ? 5 : MAX_CONTEXT_STATIONS,
+            maxItems: queryLimit,
           }
         );
       }
@@ -1149,7 +1235,8 @@ export async function retrieveGroundedTelemetryContext(
     stations,
     histories,
     classification.pollutantFocus,
-    nowMs
+    nowMs,
+    classification.intent
   );
 
   const contextPromptBlock = buildContextPromptBlock({

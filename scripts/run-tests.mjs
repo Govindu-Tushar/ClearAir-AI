@@ -82,6 +82,7 @@ Module._resolveFilename = function(request, parent, isMain, options) {
       path.join(outDir, "tests", "phase6-5-audit.test.js"),
       path.join(outDir, "tests", "phase6-6-cost-abuse.test.js"),
       path.join(outDir, "tests", "phase6-7-analytics-provider.test.js"),
+      path.join(outDir, "tests", "phase7-4-1-polish.test.js"),
     ],
     { stdio: "inherit" }
   );

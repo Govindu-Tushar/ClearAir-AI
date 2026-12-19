@@ -6,6 +6,7 @@ import {
   generateAnalyticsAssistantResponse,
 } from "../lib/analytics-assistant";
 import {
+  isCompatibleApiStationId,
   retrieveGroundedTelemetryContext,
   TelemetryContextError,
   type AssistantIntent,
@@ -307,13 +308,18 @@ export function parseAssistantRequest(
     };
   }
 
+  const safeSelectedStationId =
+    stationCheck.value && isCompatibleApiStationId(stationCheck.value)
+      ? stationCheck.value
+      : undefined;
+
   return {
     ok: true,
     data: {
       prompt,
       history,
       selectedCity: cityCheck.value,
-      selectedStationId: stationCheck.value,
+      selectedStationId: safeSelectedStationId,
     },
   };
 }

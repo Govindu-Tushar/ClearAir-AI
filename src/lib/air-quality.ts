@@ -33,7 +33,7 @@ export const POLLUTANTS: Record<PollutantCode, Pollutant> = {
     who24hGuideline: 45,
     elevatedThreshold: 80,
     description:
-      "Inhalable dust, pollen, and road particles ≤ 10 micrometers.",
+      "Inhalable dust, pollen, and road particles ≤ 10 micrometers (encompasses PM2.5 as a subset).",
   },
 };
 

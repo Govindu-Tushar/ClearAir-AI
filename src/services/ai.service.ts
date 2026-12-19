@@ -10,6 +10,7 @@ import {
   ApiClientError,
   getActiveDataMode,
   getConfiguredAwsApiClient,
+  sanitizeStationIdForMode,
 } from "@/lib/api-client";
 import { resolveDemoAsync } from "@/lib/async-utils";
 import { formatRelativeMinutes, formatTimestamp } from "@/lib/date-utils";
@@ -125,7 +126,8 @@ export function buildBoundedConversationHistory(
 
 export function buildAssistantRequestPayload(
   prompt: string,
-  context: AssistantQueryContext
+  context: AssistantQueryContext,
+  mode: DataSourceMode = "api"
 ): AssistantRequestPayload {
   const trimmedPrompt = prompt.trim();
   const history = buildBoundedConversationHistory(
@@ -133,7 +135,10 @@ export function buildAssistantRequestPayload(
     trimmedPrompt
   );
   const selectedCity = context.selectedCity?.trim();
-  const selectedStationId = context.selectedStationId?.trim();
+  const selectedStationId = sanitizeStationIdForMode(
+    context.selectedStationId,
+    mode
+  );
 
   return {
     prompt: trimmedPrompt,
@@ -217,6 +222,14 @@ function toSourceRef(
     val !== null
       ? `${val} µg/m³ ${pollutant === "pm25" ? "PM2.5" : "PM10"}`
       : `Unavailable`;
+  const rawObservedAt =
+    pollutant === "pm25" ? station.pm25ObservedAt : station.pm10ObservedAt;
+  const observedAt =
+    val === null
+      ? "Unavailable"
+      : (rawObservedAt !== undefined ? rawObservedAt : station.lastObservedAt) ||
+        "Unavailable";
+
   return {
     stationId: station.id,
     stationName: station.name,
@@ -225,13 +238,8 @@ function toSourceRef(
     value: val,
     unit: station.unit,
     valueLabel: label,
-    observedAt:
-      (pollutant === "pm25"
-        ? station.pm25ObservedAt
-        : station.pm10ObservedAt) ??
-      station.lastObservedAt ??
-      "Unavailable",
-    freshness: fresh.status,
+    observedAt,
+    freshness: val === null ? "unavailable" : fresh.status,
   };
 }
 
@@ -330,7 +338,7 @@ class GroundedTelemetryAIService implements AIService {
   ): Promise<AssistantResponse> {
     const awsBackendClient = this.resolveApiBackendClient();
     if (awsBackendClient) {
-      const payload = buildAssistantRequestPayload(prompt, context);
+      const payload = buildAssistantRequestPayload(prompt, context, this.mode);
       const trimmedPasscode = context.passcode?.trim();
       const rawResponse = await awsBackendClient.post<
         AssistantResponse,
@@ -372,8 +380,14 @@ class GroundedTelemetryAIService implements AIService {
       .filter((s) => s.latestPm25 !== null || s.latestPm10 !== null)
       .slice(0, 10);
 
+    const compatibleStationId = sanitizeStationIdForMode(
+      context.selectedStationId,
+      this.mode
+    );
     const focusStation =
-      allStations.find((s) => s.id === context.selectedStationId) ??
+      (compatibleStationId
+        ? allStations.find((s) => s.id === compatibleStationId)
+        : undefined) ??
       activeSample[0] ??
       scopedStations[0] ??
       allStations[0];

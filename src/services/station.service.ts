@@ -58,15 +58,20 @@ export function enrichStationWithFreshness(
     (!station.isSimulated && !latestFetched && Boolean(station.lastObservedAt));
 
   // Only fall back to station.lastObservedAt when pollutant-specific timestamp is undefined
-  // (Demo stations). In OpenAQ mode, explicit null means that channel has no observation timestamp.
+  // (Demo stations) AND that pollutant actually has a non-null reading.
+  // Missing pollutant channels (value === null) must never borrow another timestamp.
   const pm25ObservedAt =
-    station.pm25ObservedAt !== undefined
-      ? station.pm25ObservedAt
-      : station.lastObservedAt;
+    station.latestPm25 === null
+      ? null
+      : station.pm25ObservedAt !== undefined
+        ? station.pm25ObservedAt
+        : station.lastObservedAt;
   const pm10ObservedAt =
-    station.pm10ObservedAt !== undefined
-      ? station.pm10ObservedAt
-      : station.lastObservedAt;
+    station.latestPm10 === null
+      ? null
+      : station.pm10ObservedAt !== undefined
+        ? station.pm10ObservedAt
+        : station.lastObservedAt;
 
   const pm25Freshness = evaluateFreshness({
     observedAt: pm25ObservedAt,
@@ -99,6 +104,8 @@ export function enrichStationWithFreshness(
 
   return {
     ...station,
+    pm25ObservedAt,
+    pm10ObservedAt,
     freshness: evaluateFreshness({
       observedAt: station.lastObservedAt,
       referenceClock,

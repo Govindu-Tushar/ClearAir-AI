@@ -2,7 +2,11 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { getActiveDataMode, setActiveDataMode } from "@/lib/api-client";
+import {
+  getActiveDataMode,
+  sanitizeStationIdForMode,
+  setActiveDataMode,
+} from "@/lib/api-client";
 import { DEFAULT_FRESHNESS_THRESHOLDS } from "@/lib/freshness";
 import type { AIMessage } from "@/types/ai";
 import type { Alert, AlertPreferences } from "@/types/alert";
@@ -71,6 +75,55 @@ export function mergeAlertAcknowledgements(
   }));
 }
 
+export function reconcileStoreStateForMode<
+  T extends Pick<
+    ClearAirState,
+    | "dataMode"
+    | "selectedCity"
+    | "selectedStationId"
+    | "assistantMessages"
+    | "settings"
+  >,
+>(state: T, activeMode: DataSourceMode): Partial<T> | null {
+  const modeChanged = state.dataMode !== activeMode;
+  const sanitizedStationId = sanitizeStationIdForMode(
+    state.selectedStationId,
+    activeMode
+  );
+  const sanitizedDefaultStationId = sanitizeStationIdForMode(
+    state.settings?.defaultStationId,
+    activeMode
+  );
+  const hasMismatchedMessages = (state.assistantMessages ?? []).some(
+    (m) =>
+      m.role === "assistant" &&
+      typeof m.isSimulated === "boolean" &&
+      m.isSimulated !== (activeMode === "demo")
+  );
+
+  if (
+    !modeChanged &&
+    sanitizedStationId === state.selectedStationId &&
+    sanitizedDefaultStationId === state.settings?.defaultStationId &&
+    !hasMismatchedMessages
+  ) {
+    return null;
+  }
+
+  return {
+    dataMode: activeMode,
+    selectedStationId: sanitizedStationId,
+    ...(modeChanged ? { selectedCity: "All Cities" } : {}),
+    ...(modeChanged || hasMismatchedMessages
+      ? { assistantMessages: [] }
+      : {}),
+    settings: {
+      ...state.settings,
+      defaultStationId: sanitizedDefaultStationId,
+    },
+  } as Partial<T>;
+}
+
 export const useClearAirStore = create<ClearAirState>()(
   persist(
     (set) => ({
@@ -85,16 +138,26 @@ export const useClearAirStore = create<ClearAirState>()(
 
       setDataMode: (mode) => {
         setActiveDataMode(mode);
-        set({
+        set((state) => ({
           dataMode: mode,
           selectedCity: "All Cities",
           selectedStationId: "",
           assistantMessages: [],
-        });
+          settings: {
+            ...state.settings,
+            defaultStationId: sanitizeStationIdForMode(
+              state.settings.defaultStationId,
+              mode
+            ),
+          },
+        }));
       },
 
       setSelectedCity: (city) => set({ selectedCity: city }),
-      setSelectedStationId: (stationId) => set({ selectedStationId: stationId }),
+      setSelectedStationId: (stationId) =>
+        set((state) => ({
+          selectedStationId: sanitizeStationIdForMode(stationId, state.dataMode),
+        })),
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
@@ -164,11 +227,20 @@ export const useClearAirStore = create<ClearAirState>()(
             }
       ),
       partialize: (state) => ({
+        dataMode: state.dataMode,
         selectedCity: state.selectedCity,
         selectedStationId: state.selectedStationId,
         sidebarCollapsed: state.sidebarCollapsed,
         settings: state.settings,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const activeMode = getActiveDataMode();
+        const patch = reconcileStoreStateForMode(state, activeMode);
+        if (patch) {
+          useClearAirStore.setState(patch);
+        }
+      },
     }
   )
 );

@@ -1,33 +1,102 @@
 "use client";
 
+import { Fragment } from "react";
 import { Bot, Cloud, Database, FlaskConical, User } from "lucide-react";
 import { FreshnessBadge } from "@/components/shared/FreshnessBadge";
 import { formatTimestamp } from "@/lib/air-quality";
+import { parseSafeMarkdown, type InlineToken } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import type { AssistantMessage } from "@/types/air-quality";
 
-function FormattedContent({ text }: { text: string }) {
-  const lines = text.split("\n");
-  return (
-    <div className="space-y-1.5 text-sm leading-relaxed">
-      {lines.map((line, i) => {
-        if (!line.trim()) return <div key={i} className="h-1" />;
-        const parts = line.split(/(\*\*[^*]+\*\*)/g);
+function renderInlineTokens(tokens: InlineToken[], keyPrefix: string) {
+  return tokens.map((token, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    switch (token.type) {
+      case "code":
         return (
-          <p key={i}>
-            {parts.map((part, idx) => {
-              if (part.startsWith("**") && part.endsWith("**")) {
-                return (
-                  <strong
-                    key={idx}
-                    className="font-semibold text-[var(--ca-text)]"
-                  >
-                    {part.slice(2, -2)}
-                  </strong>
-                );
-              }
-              return <span key={idx}>{part}</span>;
-            })}
+          <code
+            key={key}
+            className="rounded border border-[var(--ca-border)] bg-[var(--ca-surface)] px-1.5 py-0.5 font-mono text-[12px] text-cyan-200"
+          >
+            {token.text}
+          </code>
+        );
+      case "bold":
+        return (
+          <strong key={key} className="font-semibold text-[var(--ca-text)]">
+            {renderInlineTokens(token.children, key)}
+          </strong>
+        );
+      case "italic":
+        return (
+          <em key={key} className="italic text-[var(--ca-text-muted)]">
+            {renderInlineTokens(token.children, key)}
+          </em>
+        );
+      case "link":
+        return (
+          <a
+            key={key}
+            href={token.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-cyan-400/50 underline-offset-2 hover:text-cyan-200"
+          >
+            {token.label}
+          </a>
+        );
+      case "text":
+      default:
+        return <Fragment key={key}>{token.text}</Fragment>;
+    }
+  });
+}
+
+function FormattedContent({ text }: { text: string }) {
+  const blocks = parseSafeMarkdown(text);
+  return (
+    <div className="space-y-2 text-sm leading-relaxed">
+      {blocks.map((block, bIdx) => {
+        if (block.type === "heading") {
+          const headingClass =
+            block.level <= 2
+              ? "pt-1 text-base font-semibold tracking-tight text-cyan-200"
+              : "pt-1 text-sm font-semibold tracking-tight text-[var(--ca-text)]";
+          return (
+            <h3 key={`h-${bIdx}`} className={headingClass}>
+              {renderInlineTokens(block.tokens, `h-${bIdx}`)}
+            </h3>
+          );
+        }
+
+        if (block.type === "list") {
+          const ListTag = block.ordered ? "ol" : "ul";
+          return (
+            <ListTag
+              key={`l-${bIdx}`}
+              className={cn(
+                "space-y-1 pl-5",
+                block.ordered ? "list-decimal" : "list-disc"
+              )}
+            >
+              {block.items.map((item, iIdx) => (
+                <li
+                  key={`li-${bIdx}-${iIdx}`}
+                  className={cn(
+                    "marker:text-cyan-400",
+                    item.indent > 0 && "ml-4 list-[circle]"
+                  )}
+                >
+                  {renderInlineTokens(item.tokens, `li-${bIdx}-${iIdx}`)}
+                </li>
+              ))}
+            </ListTag>
+          );
+        }
+
+        return (
+          <p key={`p-${bIdx}`}>
+            {renderInlineTokens(block.tokens, `p-${bIdx}`)}
           </p>
         );
       })}
@@ -114,9 +183,11 @@ export function MessageBubble({ message, timeFormat }: MessageBubbleProps) {
                     ? `${pollutantTag ? `${pollutantTag}: ` : ""}${src.value} ${src.unit ?? "µg/m³"}`
                     : `${pollutantTag ? `${pollutantTag}: ` : ""}${src.valueLabel}`;
                 const observedLabel =
-                  src.observedAt && src.observedAt !== "Unavailable"
-                    ? formatTimestamp(src.observedAt, timeFormat)
-                    : "Unavailable";
+                  src.value === null ||
+                  !src.observedAt ||
+                  src.observedAt === "Unavailable"
+                    ? "Unavailable"
+                    : formatTimestamp(src.observedAt, timeFormat);
 
                 return (
                   <div

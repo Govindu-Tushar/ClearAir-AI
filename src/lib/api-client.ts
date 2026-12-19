@@ -353,6 +353,24 @@ export class ApiClient {
   }
 }
 
+export function isStationIdCompatibleWithMode(
+  stationId: string | null | undefined,
+  mode: DataSourceMode
+): boolean {
+  const trimmed = typeof stationId === "string" ? stationId.trim() : "";
+  if (!trimmed) return false;
+  const isOpenAqId = /^(?:openaq-)?\d+$/i.test(trimmed);
+  return mode === "api" ? isOpenAqId : !isOpenAqId;
+}
+
+export function sanitizeStationIdForMode(
+  stationId: string | null | undefined,
+  mode: DataSourceMode
+): string {
+  const trimmed = typeof stationId === "string" ? stationId.trim() : "";
+  return isStationIdCompatibleWithMode(trimmed, mode) ? trimmed : "";
+}
+
 const INITIAL_API_BASE_URL = getDataSourceConfig().apiBaseUrl.replace(
   /\/+$/,
   ""

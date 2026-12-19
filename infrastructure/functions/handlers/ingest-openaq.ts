@@ -178,6 +178,76 @@ async function runWithConcurrency<T>(
   await Promise.all(runners);
 }
 
+/**
+ * Selects up to `targetCount` recently active stations for telemetry enrichment while
+ * balancing PM2.5 and PM10 coverage within the fixed request budget.
+ * - Prefers recently active dual PM2.5+PM10 stations, then PM10-equipped stations,
+ *   up to half of `targetCount` so PM10 coverage is not crowded out by PM2.5-only feeds.
+ * - Fills the remaining slots with the freshest remaining active stations.
+ * - Never exceeds `targetCount`.
+ */
+export function selectPriorityIngestionTargets(
+  stations: Station[],
+  targetCount: number
+): Station[] {
+  const eligible = stations
+    .filter((s) => Boolean(s.lastObservedAt) && (s.sensors?.length ?? 0) > 0)
+    .sort((a, b) => {
+      const ta = a.lastObservedAt ? Date.parse(a.lastObservedAt) : 0;
+      const tb = b.lastObservedAt ? Date.parse(b.lastObservedAt) : 0;
+      if (tb !== ta) return tb - ta;
+      return (b.sensors?.length ?? 0) - (a.sensors?.length ?? 0);
+    });
+
+  if (eligible.length <= targetCount) {
+    return eligible;
+  }
+
+  const hasPollutantSensor = (st: Station, code: PollutantCode) =>
+    Boolean(
+      st.sensors?.some(
+        (s) => s.mappedPollutant === code && isMicrogramsPerCubicMeter(s.unit)
+      )
+    );
+
+  const dualStations = eligible.filter(
+    (s) => hasPollutantSensor(s, "pm25") && hasPollutantSensor(s, "pm10")
+  );
+  const pm10OnlyStations = eligible.filter(
+    (s) => !hasPollutantSensor(s, "pm25") && hasPollutantSensor(s, "pm10")
+  );
+
+  const pm10PriorityCap = Math.ceil(targetCount / 2);
+  const selected: Station[] = [];
+  const selectedIds = new Set<string>();
+
+  for (const candidate of [...dualStations, ...pm10OnlyStations]) {
+    if (selected.length >= pm10PriorityCap) break;
+    if (!selectedIds.has(candidate.id)) {
+      selected.push(candidate);
+      selectedIds.add(candidate.id);
+    }
+  }
+
+  for (const candidate of eligible) {
+    if (selected.length >= targetCount) break;
+    if (!selectedIds.has(candidate.id)) {
+      selected.push(candidate);
+      selectedIds.add(candidate.id);
+    }
+  }
+
+  // Keep output ordered by recency
+  selected.sort((a, b) => {
+    const ta = a.lastObservedAt ? Date.parse(a.lastObservedAt) : 0;
+    const tb = b.lastObservedAt ? Date.parse(b.lastObservedAt) : 0;
+    if (tb !== ta) return tb - ta;
+    return (b.sensors?.length ?? 0) - (a.sensors?.length ?? 0);
+  });
+
+  return selected;
+}
+
 export async function runOpenAQIngestion(
   deps: IngestDependencies = {}
 ): Promise<IngestionExecutionSummary> {
@@ -237,10 +307,11 @@ export async function runOpenAQIngestion(
     locationById.set(loc.id, loc);
   }
 
-  // 2. Select top N recently active stations for telemetry & sensor measurements
-  const activeTargets = normalizedStations
-    .filter((s) => s.lastObservedAt && (s.sensors?.length ?? 0) > 0)
-    .slice(0, targetCount);
+  // 2. Select top N recently active stations, balancing PM2.5 + PM10 coverage within budget
+  const activeTargets = selectPriorityIngestionTargets(
+    normalizedStations,
+    targetCount
+  );
 
   const enrichedByStationId = new Map<string, Station>();
   const measurementRecords: Array<Record<string, unknown>> = [];

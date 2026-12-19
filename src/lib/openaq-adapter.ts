@@ -41,6 +41,191 @@ export function hasValidCoordinates(
   return true;
 }
 
+const COUNTRY_OR_GENERIC_TOKENS = new Set([
+  "india",
+  "republic of india",
+  "bharat",
+  "in",
+  "unknown",
+  "na",
+  "n/a",
+  "none",
+  "null",
+  "all cities",
+]);
+
+const INDIAN_STATES_AND_UTS = new Set([
+  "andhra pradesh",
+  "arunachal pradesh",
+  "assam",
+  "bihar",
+  "chhattisgarh",
+  "goa",
+  "gujarat",
+  "haryana",
+  "himachal pradesh",
+  "jharkhand",
+  "karnataka",
+  "kerala",
+  "madhya pradesh",
+  "maharashtra",
+  "manipur",
+  "meghalaya",
+  "mizoram",
+  "nagaland",
+  "odisha",
+  "orissa",
+  "punjab",
+  "rajasthan",
+  "sikkim",
+  "tamil nadu",
+  "telangana",
+  "tripura",
+  "uttar pradesh",
+  "uttarakhand",
+  "west bengal",
+  "jammu and kashmir",
+  "ladakh",
+  "andaman and nicobar islands",
+  "lakshadweep",
+  "dadra and nagar haveli and daman and diu",
+  "daman and diu",
+]);
+
+const KNOWN_INDIAN_CITIES = new Map<string, string>([
+  ["new delhi", "New Delhi"],
+  ["delhi", "Delhi"],
+  ["mumbai", "Mumbai"],
+  ["bengaluru", "Bengaluru"],
+  ["bangalore", "Bengaluru"],
+  ["hyderabad", "Hyderabad"],
+  ["chennai", "Chennai"],
+  ["kolkata", "Kolkata"],
+  ["pune", "Pune"],
+  ["ahmedabad", "Ahmedabad"],
+  ["jaipur", "Jaipur"],
+  ["lucknow", "Lucknow"],
+  ["chandigarh", "Chandigarh"],
+  ["patna", "Patna"],
+  ["bhopal", "Bhopal"],
+  ["surat", "Surat"],
+  ["nagpur", "Nagpur"],
+  ["kanpur", "Kanpur"],
+  ["varanasi", "Varanasi"],
+  ["gurugram", "Gurugram"],
+  ["gurgaon", "Gurugram"],
+  ["noida", "Noida"],
+  ["faridabad", "Faridabad"],
+  ["ghaziabad", "Ghaziabad"],
+  ["thane", "Thane"],
+  ["navi mumbai", "Navi Mumbai"],
+  ["kochi", "Kochi"],
+  ["thiruvananthapuram", "Thiruvananthapuram"],
+  ["coimbatore", "Coimbatore"],
+  ["visakhapatnam", "Visakhapatnam"],
+  ["indore", "Indore"],
+  ["bhubaneswar", "Bhubaneswar"],
+  ["guwahati", "Guwahati"],
+  ["srinagar", "Srinagar"],
+  ["amritsar", "Amritsar"],
+  ["ranchi", "Ranchi"],
+  ["raipur", "Raipur"],
+  ["dehradun", "Dehradun"],
+  ["agra", "Agra"],
+  ["mysuru", "Mysuru"],
+  ["mysore", "Mysuru"],
+  ["darjeeling", "Darjeeling"],
+  ["puducherry", "Puducherry"],
+  ["pondicherry", "Puducherry"],
+]);
+
+function cleanCityToken(raw: string): string {
+  return raw
+    .replace(/\s*[-–—]\s*(DPCC|CPCB|HSPCB|MPCB|KSPCB|TNPCB|WBPCB|UPPCB|TSPCB|APPCB|GPCB|RSPCB|PCB)\b.*$/i, "")
+    .replace(/^[,\s.-]+|[,\s.-]+$/g, "")
+    .trim();
+}
+
+/**
+ * Resolves a reliable city label for an OpenAQ v3 location.
+ * - Prefers reliable `locality` when not a country/placeholder.
+ * - Parses comma-separated Indian station names without returning country/state tokens
+ *   (e.g. "Dakua, Darjeeling, West Bengal, India" -> "Darjeeling").
+ * - Recognizes standalone major Indian city names (e.g. "New Delhi", "Mumbai").
+ * - Never returns country names such as "India". Falls back to "Unknown".
+ */
+export function resolveOpenAQCity(
+  location: Pick<OpenAQLocation, "name" | "locality" | "country">
+): string {
+  const localityRaw =
+    typeof location.locality === "string" ? cleanCityToken(location.locality) : "";
+  if (localityRaw) {
+    const locLower = localityRaw.toLowerCase();
+    if (
+      !COUNTRY_OR_GENERIC_TOKENS.has(locLower) &&
+      !INDIAN_STATES_AND_UTS.has(locLower)
+    ) {
+      return KNOWN_INDIAN_CITIES.get(locLower) ?? localityRaw;
+    }
+  }
+
+  const nameRaw = typeof location.name === "string" ? location.name.trim() : "";
+  if (!nameRaw) {
+    return "Unknown";
+  }
+
+  if (nameRaw.includes(",")) {
+    const rawParts = nameRaw
+      .split(",")
+      .map((part) => cleanCityToken(part))
+      .filter(Boolean);
+
+    let removedContext = false;
+    const remaining: string[] = [];
+
+    for (const part of rawParts) {
+      const lower = part.toLowerCase();
+      if (
+        COUNTRY_OR_GENERIC_TOKENS.has(lower) ||
+        INDIAN_STATES_AND_UTS.has(lower) ||
+        /^\d{5,6}$/.test(lower)
+      ) {
+        removedContext = true;
+        continue;
+      }
+      remaining.push(part);
+    }
+
+    // Prefer the last matching known Indian city token if present
+    for (let i = remaining.length - 1; i >= 0; i--) {
+      const known = KNOWN_INDIAN_CITIES.get(remaining[i].toLowerCase());
+      if (known) {
+        return known;
+      }
+    }
+
+    // For "<locality>, <city/district>, <state>, India", once state/country are stripped,
+    // pick the last remaining segment (e.g. "Darjeeling" from "Dakua, Darjeeling, West Bengal, India").
+    if (removedContext && remaining.length >= 2) {
+      return remaining[remaining.length - 1];
+    }
+
+    return "Unknown";
+  }
+
+  const standaloneClean = cleanCityToken(nameRaw);
+  const standaloneLower = standaloneClean.toLowerCase();
+  if (COUNTRY_OR_GENERIC_TOKENS.has(standaloneLower)) {
+    return "Unknown";
+  }
+  const knownStandalone = KNOWN_INDIAN_CITIES.get(standaloneLower);
+  if (knownStandalone) {
+    return knownStandalone;
+  }
+
+  return "Unknown";
+}
+
 function extractAttribution(
   location: Pick<OpenAQLocation, "provider" | "owner" | "licenses">
 ): SourceAttribution {
@@ -110,13 +295,7 @@ export class OpenAQv3Adapter implements OpenAQAdapter {
     const pm25Reading = findLatestSensorReading(location.sensors ?? [], "pm25");
     const pm10Reading = findLatestSensorReading(location.sensors ?? [], "pm10");
 
-    const cityLabel =
-      location.locality?.trim() ||
-      (location.name.includes(",")
-        ? location.name.split(",").slice(-1)[0]?.trim()
-        : undefined) ||
-      location.country?.name ||
-      "India";
+    const cityLabel = resolveOpenAQCity(location);
 
     return {
       id: `openaq-${location.id}`,

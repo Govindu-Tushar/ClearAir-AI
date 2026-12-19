@@ -62,9 +62,27 @@ export default function OverviewPage() {
   const aggregate24h = aggregate24hQuery.data ?? [];
 
   const freshStations = stations.filter((s) => s.freshness.status === "fresh");
-  const delayedOrStale = stations.filter(
+  const delayedStations = stations.filter(
+    (s) => s.freshness.status === "delayed"
+  );
+  const staleStations = stations.filter((s) => s.freshness.status === "stale");
+  const unavailableStations = stations.filter(
+    (s) => s.freshness.status === "unavailable"
+  );
+  const stationsWithIngestedTelemetry = stations.filter(
     (s) =>
-      s.freshness.status === "stale" || s.freshness.status === "unavailable"
+      s.latestPm25 !== null ||
+      s.latestPm10 !== null ||
+      Boolean(s.latestMeasurements?.some((m) => m.value !== null && !m.isMissing))
+  );
+  const stationsWithCurrentTelemetry = stations.filter(
+    (s) =>
+      (s.latestPm25 !== null &&
+        (s.pm25Freshness.status === "fresh" ||
+          s.pm25Freshness.status === "delayed")) ||
+      (s.latestPm10 !== null &&
+        (s.pm10Freshness.status === "fresh" ||
+          s.pm10Freshness.status === "delayed"))
   );
 
   const recentPm25Stations = useMemo(
@@ -213,14 +231,19 @@ export default function OverviewPage() {
           <MetricCard
             title="Monitoring Stations"
             value={String(stations.length)}
-            unit="nodes"
-            explanation={`${freshStations.length} fresh · ${delayedOrStale.length} stale or unavailable in scope`}
+            unit="catalog"
+            explanation={`${stationsWithIngestedTelemetry.length} with telemetry · ${stationsWithCurrentTelemetry.length} current (${freshStations.length} fresh, ${delayedStations.length} delayed) · ${staleStations.length} stale · ${unavailableStations.length} unavailable`}
             icon={RadioTower}
             accent="teal"
-            trendLabel="Spatial telemetry coverage"
+            trendLabel={
+              stationsWithIngestedTelemetry.length < stations.length
+                ? "Catalog vs active telemetry"
+                : "Spatial telemetry coverage"
+            }
             sparkValues={[
               freshStations.length,
-              stations.length - delayedOrStale.length,
+              stationsWithCurrentTelemetry.length,
+              stationsWithIngestedTelemetry.length,
               stations.length,
             ]}
           />

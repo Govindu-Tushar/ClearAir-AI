@@ -181,8 +181,8 @@ export function computeTrendDirection(
 }
 
 /**
- * Detects hourly concentration anomalies using Modified Z-Score (MAD, threshold >= 3.0),
- * falling back to sample Z-Score (>= 2.0) when MAD == 0 and stddev > 0.
+ * Detects hourly concentration anomalies using Absolute Modified Z-Score >= 3.0 (MAD-based),
+ * falling back to Sample Z-Score (>= 2.0) when MAD == 0 and stddev > 0.
  * Requires at least 6 valid hourly observations.
  */
 export function detectStatisticalAnomalies(
@@ -195,7 +195,8 @@ export function detectStatisticalAnomalies(
   const n = points.length;
   if (n < MIN_ANOMALY_POINTS) {
     return {
-      method: "Modified Z-Score (MAD >= 3.0) with Z-Score (>= 2.0) fallback",
+      method:
+        "Absolute Modified Z-Score >= 3.0 with Sample Z-Score (>= 2.0) fallback",
       evaluatedCount: n,
       anomalies: [],
       note: `Insufficient observations for anomaly detection (${n} valid hours; requires at least ${MIN_ANOMALY_POINTS}).`,
@@ -208,7 +209,7 @@ export function detectStatisticalAnomalies(
   const mad = median(absDevs);
 
   if (mad > 0) {
-    const method = "Modified Z-Score (MAD threshold >= 3.0)";
+    const method = "Absolute Modified Z-Score >= 3.0";
     const anomalies = points
       .map((pt) => ({
         ...pt,
@@ -313,15 +314,20 @@ function formatChannelSummary(
 ): string {
   const value = pollutant === "pm25" ? st.latestPm25 : st.latestPm10;
   const fresh = pollutant === "pm25" ? st.pm25Freshness : st.pm10Freshness;
-  const observedAt =
-    (pollutant === "pm25" ? st.pm25ObservedAt : st.pm10ObservedAt) ??
-    st.lastObservedAt;
+  const channelObservedAt =
+    pollutant === "pm25" ? st.pm25ObservedAt : st.pm10ObservedAt;
   const label = pollutant === "pm25" ? "PM2.5" : "PM10";
   const valueStr =
     value !== null ? `**${value} ${st.unit}**` : "**Unavailable** (missing)";
-  const timeStr = observedAt ? `${observedAt}` : "Unavailable";
+  const timeStr =
+    value === null
+      ? "Unavailable"
+      : (channelObservedAt !== undefined
+          ? channelObservedAt
+          : st.lastObservedAt) || "Unavailable";
+  const statusLabel = value === null ? "Unavailable" : fresh.label;
 
-  return `- **${label}**: ${valueStr} · Status: *${fresh.label}* · Observed: \`${timeStr}\``;
+  return `- **${label}**: ${valueStr} · Status: *${statusLabel}* · Observed: \`${timeStr}\``;
 }
 
 function toIndexedPoints(
@@ -400,6 +406,16 @@ function buildTrendIntelligenceLines(
         : ""
       } · **Window Change**: ${pctText}`
     );
+    const slopeDisagreesWithWindow =
+      pct.percent !== null &&
+      ((trendDir.direction === "rising" && pct.percent < -1) ||
+        (trendDir.direction === "falling" && pct.percent > 1) ||
+        (trendDir.direction === "stable" && Math.abs(pct.percent) >= 5));
+    if (slopeDisagreesWithWindow) {
+      lines.push(
+        `  - **Why Trend & Window Change Differ**: The fitted OLS linear slope reflects the overall direction across all ${ch.validHoursCount} valid hours, whereas Window Change compares only the first valid hour to the latest observation.`
+      );
+    }
     if (maParts.length > 0) {
       lines.push(`  - **Moving Averages**: ${maParts.join(" · ")}`);
     }
@@ -524,6 +540,11 @@ function buildCityOrComparisonSection(
     lines.push(
       `Compared **${stations.length} station(s)** using identical pollutants and units (\`µg/m³\`; stale and unavailable readings excluded from current rankings):`
     );
+    if (mode === "hotspot") {
+      lines.push(
+        `- **Coverage Scope**: Bounded query inspecting **${stations.length} recently active station(s)** from \`ClearAirStations\` (${classification.requestedCity ? `CityObservedIndex for ${classification.requestedCity}` : "CatalogPartitionIndex top subset"}) — not an exhaustive nationwide scan of every catalog station.`
+      );
+    }
     if (validPm25.length > 0 && classification.pollutantFocus !== "pm10") {
       lines.push("**PM2.5 Ranking (Highest Current Valid Readings):**");
       for (const st of validPm25.slice(0, 5)) {
@@ -577,8 +598,9 @@ function buildAlertsSection(alerts: TelemetryAlertEvidence[]): string[] {
 
 function buildGeneralSection(grounding: GroundedTelemetryResult): string[] {
   const base = [
-    "- **PM2.5 (Fine Particulate Matter, `µg/m³`)**: Inhalable particles `<= 2.5 µm` in diameter (WHO 24h reference guideline: `15 µg/m³`; ClearAir elevated threshold: `35 µg/m³`).",
-    "- **PM10 (Coarse Particulate Matter, `µg/m³`)**: Inhalable dust and coarse particles `<= 10 µm` (WHO 24h reference guideline: `45 µg/m³`; ClearAir elevated threshold: `80 µg/m³`).",
+    "- **PM2.5 (Fine Particulate Matter, `µg/m³`)**: Inhalable particles `<= 2.5 µm` in diameter (WHO 24-hour reference guideline: `15 µg/m³`; ClearAir operational alert threshold: `35 µg/m³`).",
+    "- **PM10 (Coarse Particulate Matter, `µg/m³`)**: Inhalable particles `<= 10 µm` in diameter — **PM10 encompasses PM2.5 as a subset** (WHO 24-hour reference guideline: `45 µg/m³`; ClearAir operational alert threshold: `80 µg/m³`).",
+    "- **Guidelines vs Operational Thresholds**: WHO 24-hour guidelines apply to 24-hour averaged concentrations; a single hourly reading does not prove a 24-hour guideline exceedance. ClearAir operational thresholds (`35` / `80 µg/m³`) are monitoring alert triggers, not medical safety guarantees.",
     "- **Freshness Integrity**: Readings are classified from actual sensor observation timestamps (`Live` <= 60m, `Delayed` <= 240m and never labeled live, `Stale` > 240m and excluded from current severity, or `Unavailable` when missing).",
   ];
 

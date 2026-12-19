@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useInitialAIMessagesQuery } from "@/hooks/use-clearair-queries";
+import { sanitizeStationIdForMode } from "@/lib/api-client";
 import {
   aiService,
   formatAssistantRequestError,
@@ -117,11 +118,15 @@ export function ChatWindow() {
 
     setLoadingMode(requestMode);
     try {
+      const compatibleStationId = sanitizeStationIdForMode(
+        selectedStationId,
+        requestMode
+      );
       const response = await aiService.ask(
         promptText,
         {
           selectedCity,
-          selectedStationId,
+          selectedStationId: compatibleStationId,
           history: historySnapshot,
           passcode: activePasscode,
           simulateError: forceNoError ? false : simulateErrorMode,
