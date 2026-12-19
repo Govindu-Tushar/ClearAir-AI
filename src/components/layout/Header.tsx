@@ -9,7 +9,6 @@ import {
   Menu,
   Search,
   User,
-  Wind,
   Radio,
   AlertTriangle,
   CheckCircle2,
@@ -18,6 +17,7 @@ import {
   RefreshCw,
   Globe2,
 } from "lucide-react";
+import { ClearAirLogo } from "@/components/shared/ClearAirLogo";
 import {
   useAlertsQuery,
   useCitiesQuery,
@@ -145,13 +145,8 @@ export function Header() {
           <Menu className="h-5 w-5" />
         </button>
 
-        <Link href="/" className="flex items-center gap-2 lg:hidden">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-400 to-teal-500 text-slate-950">
-            <Wind className="h-4 w-4" />
-          </div>
-          <span className="text-sm font-bold tracking-wider text-[var(--ca-text)]">
-            CLEARAIR AI
-          </span>
+        <Link href="/" className="flex items-center lg:hidden">
+          <ClearAirLogo size={32} showWordmark />
         </Link>
 
         {/* Location Selector */}

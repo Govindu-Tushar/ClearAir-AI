@@ -225,3 +225,22 @@ sam local start-api --region ap-south-1 --env-vars local-env.json
 sam local invoke ClearAirAssistantFunction --event tests/fixtures/assistant-event.json
 ```
 *(In `local-env.json`, supply local `ASSISTANT_PROVIDER=analytics`, `ASSISTANT_DEMO_PASSCODE`, and local/DynamoDB-Local endpoint without committing secrets.)*
+
+---
+
+## 10. Production Amplify & CORS Configuration
+
+- **Production Frontend (AWS Amplify):** `https://clearair.amplify.app`
+- **Backend API Gateway (`ap-south-1`):** `https://y37ii0c8t0.execute-api.ap-south-1.amazonaws.com/dev`
+- **Required Public Amplify Environment Variables** *(no private credentials or passcodes)*:
+  - `NEXT_PUBLIC_CLEARAIR_API_URL=https://y37ii0c8t0.execute-api.ap-south-1.amazonaws.com/dev`
+  - `NEXT_PUBLIC_CLEARAIR_DATA_MODE=api`
+- **CORS Stack Parameters (explicit allowlist, no wildcards):**
+  - `PrimaryCorsOrigin`: `https://clearair.amplify.app` *(used by API Gateway mock `OPTIONS` preflight and `GatewayResponses` `DEFAULT_4XX`/`DEFAULT_5XX`)*
+  - `AllowedCorsOrigins`: `https://clearair.amplify.app,http://localhost:3000` *(evaluated dynamically by Lambda runtime responses in `http-response.ts` with `Vary: Origin`)*
+  - `X-ClearAir-Passcode` is permitted on `Access-Control-Allow-Headers` for authenticated `POST /assistant/query` calls (passcode stays ephemeral in browser memory only).
+- **Important API Gateway Stage Note:** When updating `PrimaryCorsOrigin` on an existing SAM REST API stack, also refresh the stage deployment so mock `OPTIONS` preflight responses reflect the new origin:
+  ```powershell
+  aws apigateway create-deployment --rest-api-id <REST_API_ID> --stage-name dev --region ap-south-1 --description "Refresh dev stage for production CORS preflight"
+  ```
+- **Active Runtime Defaults:** `ASSISTANT_PROVIDER=analytics` (Bedrock-independent), `IngestionScheduleState=DISABLED`, `IngestionTargetStationCount=30`, `MeasurementTtlDays=90`, `CloudWatchLogRetentionDays=7`.

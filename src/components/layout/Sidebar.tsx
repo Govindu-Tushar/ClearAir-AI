@@ -5,11 +5,11 @@ import { usePathname } from "next/navigation";
 import {
   ChevronLeft,
   ChevronRight,
-  Wind,
   X,
   FlaskConical,
   Globe2,
 } from "lucide-react";
+import { ClearAirLogo } from "@/components/shared/ClearAirLogo";
 import { NAV_ITEMS } from "@/components/layout/nav-items";
 import { useAlertsQuery } from "@/hooks/use-clearair-queries";
 import {
@@ -38,21 +38,11 @@ function SidebarContent({
     <div className="flex h-full flex-col">
       {/* Brand header */}
       <div className="flex h-16 items-center gap-3 border-b border-[var(--ca-border)] px-4">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-teal-500 text-slate-950 shadow-sm">
-          <Wind className="h-5 w-5" />
-        </div>
-        {!collapsed && (
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <span className="truncate text-sm font-bold tracking-wider text-[var(--ca-text)]">
-                CLEARAIR AI
-              </span>
-            </div>
-            <p className="truncate text-[10px] text-[var(--ca-text-muted)]">
-              Environmental Intelligence
-            </p>
-          </div>
-        )}
+        <ClearAirLogo
+          size={36}
+          showWordmark={!collapsed}
+          subtitle="Environmental Intelligence"
+        />
       </div>
 
       {/* Navigation links */}
