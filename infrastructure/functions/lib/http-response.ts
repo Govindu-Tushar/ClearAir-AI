@@ -16,7 +16,7 @@ export function buildCorsHeaders(
   const baseHeaders: Record<string, string> = {
     "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type,Authorization,X-ClearAir-Passcode",
-    "Access-Control-Expose-Headers": "X-Next-Cursor,X-Total-Returned,Retry-After",
+    "Access-Control-Expose-Headers": "X-Next-Cursor,X-Total-Returned,X-Sampled-Stations,X-Pm25-Stations,X-Pm10-Stations,Retry-After",
     "Content-Type": "application/json",
     Vary: "Origin",
   };

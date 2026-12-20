@@ -32,6 +32,7 @@ import type {
   DiurnalAveragePoint,
   EnvironmentalInsight,
   StationComparison,
+  StationWithFreshness,
 } from "@/types/station";
 
 export interface HistoricalTrendSummary {
@@ -186,6 +187,151 @@ export interface AnalyticsService {
   }): Promise<ActivityRecommendation | null>;
 }
 
+export function buildEnvironmentalInsightsFromStations(
+  stations: StationWithFreshness[]
+): EnvironmentalInsight[] {
+  const isValidReading = (v: number | null | undefined): v is number =>
+    typeof v === "number" && Number.isFinite(v);
+  const hasStoredTelemetry = (s: StationWithFreshness) =>
+    isValidReading(s.latestPm25) || isValidReading(s.latestPm10);
+
+  const insights: EnvironmentalInsight[] = [];
+
+  const withCurrentPm25 = stations.filter(
+    (s) =>
+      isValidReading(s.latestPm25) &&
+      (s.pm25Freshness.status === "fresh" ||
+        s.pm25Freshness.status === "delayed")
+  );
+  if (withCurrentPm25.length > 0) {
+    const highest = [...withCurrentPm25].sort(
+      (a, b) => (b.latestPm25 ?? 0) - (a.latestPm25 ?? 0)
+    )[0];
+    const lowest = [...withCurrentPm25].sort(
+      (a, b) => (a.latestPm25 ?? 0) - (b.latestPm25 ?? 0)
+    )[0];
+
+    insights.push({
+      id: "insight-peak-pm25",
+      type: "observation",
+      severity: (highest.latestPm25 ?? 0) > 35 ? "warning" : "info",
+      title: `Highest Recent PM2.5: ${highest.name}`,
+      description: `Recorded ${highest.latestPm25} µg/m³ (${formatRelativeMinutes(
+        highest.pm25Freshness.ageMinutes
+      )}). ${
+        (highest.latestPm25 ?? 0) > 15
+          ? "Exceeds the WHO 24-hour guideline of 15 µg/m³."
+          : "Within the WHO 24-hour guideline."
+      }`,
+      stationId: highest.id,
+    });
+
+    if (
+      highest.id !== lowest.id &&
+      isValidReading(lowest.latestPm25) &&
+      isValidReading(highest.latestPm25)
+    ) {
+      const diff = Number((highest.latestPm25 - lowest.latestPm25).toFixed(1));
+      insights.push({
+        id: "insight-spread",
+        type: "comparison",
+        severity: "highlight",
+        title: `Intra-Network PM2.5 Spread: ${diff} µg/m³`,
+        description: `${highest.name} (${highest.latestPm25} µg/m³) is ${diff} µg/m³ higher than ${lowest.name} (${lowest.latestPm25} µg/m³), illustrating localized particulate variation.`,
+        stationId: lowest.id,
+      });
+    }
+  }
+
+  // Strictly separate stations with stored telemetry from catalog-only entries
+  const stationsWithTelemetry = stations.filter(hasStoredTelemetry);
+  const catalogOnlyStations = stations.filter((s) => !hasStoredTelemetry(s));
+
+  const activeTelemetrySample = stationsWithTelemetry
+    .filter(
+      (s) =>
+        s.pm25Freshness.status === "fresh" ||
+        s.pm25Freshness.status === "delayed" ||
+        s.pm10Freshness.status === "fresh" ||
+        s.pm10Freshness.status === "delayed"
+    )
+    .slice(0, 12);
+
+  const missingInActive = activeTelemetrySample.filter(
+    (s) => !isValidReading(s.latestPm25) || !isValidReading(s.latestPm10)
+  );
+  if (missingInActive.length > 0) {
+    const names = missingInActive
+      .slice(0, 4)
+      .map((s) => s.name)
+      .join(", ");
+    const suffix =
+      missingInActive.length > 4
+        ? ` and ${missingInActive.length - 4} more`
+        : "";
+    insights.push({
+      id: "insight-missing-readings",
+      type: "missing_data",
+      severity: "warning",
+      title: `${missingInActive.length} Active-Telemetry Station${
+        missingInActive.length > 1 ? "s" : ""
+      } Missing PM2.5 or PM10`,
+      description: `Incomplete channels among ${activeTelemetrySample.length} active-telemetry station${
+        activeTelemetrySample.length > 1 ? "s" : ""
+      }: ${names}${suffix}. Missing readings remain null rather than interpolated.`,
+      stationId: missingInActive[0].id,
+    });
+  }
+
+  const staleTelemetryStations = stationsWithTelemetry.filter(
+    (s) =>
+      (isValidReading(s.latestPm25) && s.pm25Freshness.status === "stale") ||
+      (isValidReading(s.latestPm10) && s.pm10Freshness.status === "stale")
+  );
+  if (staleTelemetryStations.length > 0) {
+    const first = staleTelemetryStations[0];
+    insights.push({
+      id: "insight-stale-channels",
+      type: "missing_data",
+      severity: "warning",
+      title: `${staleTelemetryStations.length} Station${
+        staleTelemetryStations.length > 1 ? "s" : ""
+      } With Stale Telemetry`,
+      description: `Stored readings at ${first.name}${
+        staleTelemetryStations.length > 1
+          ? ` and ${staleTelemetryStations.length - 1} other station${
+              staleTelemetryStations.length - 1 > 1 ? "s" : ""
+            }`
+          : ""
+      } are older than 240 minutes and excluded from current severity rankings; historical charts remain accessible.`,
+      stationId: first.id,
+    });
+  }
+
+  if (catalogOnlyStations.length > 0) {
+    const names = catalogOnlyStations
+      .slice(0, 3)
+      .map((s) => s.name)
+      .join(", ");
+    const suffix =
+      catalogOnlyStations.length > 3
+        ? ` and ${catalogOnlyStations.length - 3} more`
+        : "";
+    insights.push({
+      id: "insight-catalog-only",
+      type: "missing_data",
+      severity: "info",
+      title: `${catalogOnlyStations.length} Catalog-Only Station${
+        catalogOnlyStations.length > 1 ? "s" : ""
+      } Without Telemetry`,
+      description: `No stored PM2.5 or PM10 readings ingested yet for ${names}${suffix}. Upstream catalog timestamps are not treated as stored measurements.`,
+      stationId: catalogOnlyStations[0].id,
+    });
+  }
+
+  return insights;
+}
+
 class UnifiedAnalyticsService implements AnalyticsService {
   private readonly stationSvc: StationService;
   private readonly measurementSvc: MeasurementService;
@@ -211,99 +357,7 @@ class UnifiedAnalyticsService implements AnalyticsService {
       thresholds: options?.thresholds,
       signal: options?.signal,
     });
-    const insights: EnvironmentalInsight[] = [];
-
-    const withCurrentPm25 = stations.filter(
-      (s) =>
-        s.latestPm25 !== null &&
-        (s.pm25Freshness.status === "fresh" ||
-          s.pm25Freshness.status === "delayed")
-    );
-    if (withCurrentPm25.length > 0) {
-      const highest = [...withCurrentPm25].sort(
-        (a, b) => (b.latestPm25 ?? 0) - (a.latestPm25 ?? 0)
-      )[0];
-      const lowest = [...withCurrentPm25].sort(
-        (a, b) => (a.latestPm25 ?? 0) - (b.latestPm25 ?? 0)
-      )[0];
-
-      insights.push({
-        id: "insight-peak-pm25",
-        type: "observation",
-        severity: (highest.latestPm25 ?? 0) > 35 ? "warning" : "info",
-        title: `Highest Recent PM2.5: ${highest.name}`,
-        description: `Recorded ${highest.latestPm25} µg/m³ (${formatRelativeMinutes(
-          highest.pm25Freshness.ageMinutes
-        )}). ${
-          (highest.latestPm25 ?? 0) > 15
-            ? "Exceeds the WHO 24-hour guideline of 15 µg/m³."
-            : "Within the WHO 24-hour guideline."
-        }`,
-        stationId: highest.id,
-      });
-
-      if (
-        highest.id !== lowest.id &&
-        lowest.latestPm25 !== null &&
-        highest.latestPm25 !== null
-      ) {
-        const diff = Number((highest.latestPm25 - lowest.latestPm25).toFixed(1));
-        insights.push({
-          id: "insight-spread",
-          type: "comparison",
-          severity: "highlight",
-          title: `Intra-Network PM2.5 Spread: ${diff} µg/m³`,
-          description: `${highest.name} (${highest.latestPm25} µg/m³) is ${diff} µg/m³ higher than ${lowest.name} (${lowest.latestPm25} µg/m³), illustrating localized particulate variation.`,
-          stationId: lowest.id,
-        });
-      }
-    }
-
-    const enrichedSample = stations.slice(0, 12);
-    const missingChannels = enrichedSample.filter(
-      (s) => s.latestPm25 === null || s.latestPm10 === null
-    );
-    if (missingChannels.length > 0) {
-      const names = missingChannels
-        .slice(0, 4)
-        .map((s) => s.name)
-        .join(", ");
-      const suffix =
-        missingChannels.length > 4
-          ? ` and ${missingChannels.length - 4} more`
-          : "";
-      insights.push({
-        id: "insight-missing-readings",
-        type: "missing_data",
-        severity: "warning",
-        title: `${missingChannels.length} Active-Sample Station${
-          missingChannels.length > 1 ? "s" : ""
-        } Missing PM2.5 or PM10`,
-        description: `Incomplete channels at ${names}${suffix}. Missing readings are preserved as null rather than interpolated.`,
-        stationId: missingChannels[0].id,
-      });
-    }
-
-    const staleChannels = enrichedSample.filter(
-      (s) =>
-        s.pm10Freshness.status === "stale" ||
-        s.pm25Freshness.status === "stale"
-    );
-    if (staleChannels.length > 0) {
-      const first = staleChannels[0];
-      insights.push({
-        id: "insight-stale-channels",
-        type: "missing_data",
-        severity: "warning",
-        title: "Stale Channel Observations Flagged",
-        description: `${staleChannels.length} sampled station${
-          staleChannels.length > 1 ? "s have" : " has"
-        } outdated sensor timestamps (e.g. ${first.name}), evaluated per pollutant so old readings are never labeled live.`,
-        stationId: first.id,
-      });
-    }
-
-    return insights;
+    return buildEnvironmentalInsightsFromStations(stations);
   }
 
   async compareStations(

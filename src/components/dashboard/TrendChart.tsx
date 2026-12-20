@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity } from "lucide-react";
+import { Activity, Clock, Database } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -19,10 +19,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LoadingSkeleton } from "@/components/shared/LoadingSkeleton";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { useAggregateTimeSeriesQuery } from "@/hooks/use-clearair-queries";
+import { formatTimestamp } from "@/lib/date-utils";
+import { analyzeTrendChartState } from "@/lib/trend-chart-state";
 import { useClearAirStore } from "@/store/use-clearair-store";
 
 type PollutantFilter = "both" | "pm25" | "pm10";
@@ -31,6 +34,8 @@ type RangeFilter = 6 | 24 | 168;
 export function TrendChart() {
   const dataMode = useClearAirStore((s) => s.dataMode);
   const selectedCity = useClearAirStore((s) => s.selectedCity);
+  const setSelectedCity = useClearAirStore((s) => s.setSelectedCity);
+  const timeFormat = useClearAirStore((s) => s.settings.timeFormat);
   const [pollutantFilter, setPollutantFilter] =
     useState<PollutantFilter>("both");
   const [rangeHours, setRangeHours] = useState<RangeFilter>(24);
@@ -40,6 +45,13 @@ export function TrendChart() {
 
   const showPm25 = pollutantFilter === "both" || pollutantFilter === "pm25";
   const showPm10 = pollutantFilter === "both" || pollutantFilter === "pm10";
+
+  const analysis = analyzeTrendChartState({
+    series,
+    showPm25,
+    showPm10,
+    referenceNowMs: seriesQuery.dataUpdatedAt || 0,
+  });
 
   return (
     <Card>
@@ -53,11 +65,26 @@ export function TrendChart() {
             Mean particulate concentration (µg/m³) across{" "}
             {selectedCity === "All Cities"
               ? dataMode === "api"
-                ? "active OpenAQ India stations"
+                ? "up to 4 sampled OpenAQ India stations (not nationwide)"
                 : "all demo stations"
               : `${selectedCity} stations`}{" "}
             · gaps preserved when telemetry is missing
           </CardDescription>
+          {analysis.isHistoricalAnchor &&
+            analysis.windowStartIso &&
+            analysis.windowEndIso && (
+              <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-500/8 px-2.5 py-1 text-[11px] text-amber-200">
+                <Clock className="h-3 w-3 shrink-0" />
+                <span className="font-semibold">Historical Window:</span>
+                <span className="font-mono">
+                  {formatTimestamp(analysis.windowStartIso, timeFormat)} →{" "}
+                  {formatTimestamp(analysis.windowEndIso, timeFormat)}
+                </span>
+                <span className="text-amber-200/75">
+                  (anchored to latest stored observation)
+                </span>
+              </div>
+            )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -98,6 +125,60 @@ export function TrendChart() {
             }
             onRetry={() => void seriesQuery.refetch()}
           />
+        ) : !analysis.hasValidVisibleData ? (
+          <div className="flex h-[290px] flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--ca-border)] bg-[var(--ca-surface)]/40 px-6 text-center">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/25 bg-cyan-500/10 text-cyan-300">
+              <Database className="h-5 w-5" />
+            </div>
+            <div className="max-w-md space-y-1">
+              <p className="text-sm font-semibold text-[var(--ca-text)]">
+                {!analysis.hasAnySlots
+                  ? `No ingested telemetry available for ${selectedCity}`
+                  : pollutantFilter === "pm10" && analysis.hasPm25Data
+                    ? "No historical PM10 observations in this window"
+                    : "No valid observations in the selected time range"}
+              </p>
+              <p className="text-xs leading-relaxed text-[var(--ca-text-muted)]">
+                {!analysis.hasAnySlots
+                  ? "These stations may be catalog-only outside the current bounded ingestion subset. Missing measurements are never fabricated or interpolated."
+                  : pollutantFilter === "pm10" && analysis.hasPm25Data
+                    ? "The sampled stations in this scope have PM2.5 history, but no valid PM10 readings for this window."
+                    : "Try expanding the time range or switching to a broader monitoring scope. Historical gaps remain preserved as null."}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {selectedCity !== "All Cities" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setSelectedCity("All Cities")}
+                >
+                  View All Cities
+                </Button>
+              )}
+              {pollutantFilter === "pm10" && analysis.hasPm25Data && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setPollutantFilter("pm25")}
+                >
+                  View PM2.5
+                </Button>
+              )}
+              {rangeHours < 168 && analysis.hasAnySlots && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setRangeHours(168)}
+                >
+                  Switch to 7D
+                </Button>
+              )}
+            </div>
+          </div>
         ) : (
           <>
             <div className="h-[290px] w-full">

@@ -34,6 +34,69 @@ const ALLOWED_RANGES = new Set([6, 24, 168]);
 export const MAX_AGGREGATE_QUERY_RECORDS = 1500;
 export const MAX_AGGREGATE_QUERY_PAGES = 5;
 
+export const MAX_AGGREGATE_STATIONS = 4;
+
+/**
+ * Selects up to `maxStations` (default 4) unique stations with stored telemetry
+ * from a bounded candidate slice, preferring stations with PM10 readings alongside
+ * PM2.5 readings so both channels are represented when available.
+ */
+export function selectAggregateTargetStations(
+  candidates: Station[],
+  maxStations = MAX_AGGREGATE_STATIONS
+): Station[] {
+  const isValidReading = (v: number | null | undefined): v is number =>
+    typeof v === "number" && Number.isFinite(v);
+
+  const uniqueWithTelemetry: Station[] = [];
+  const seen = new Set<string>();
+  for (const st of candidates) {
+    if (!st.id || seen.has(st.id)) continue;
+    if (!isValidReading(st.latestPm25) && !isValidReading(st.latestPm10)) {
+      continue;
+    }
+    seen.add(st.id);
+    uniqueWithTelemetry.push(st);
+  }
+
+  if (uniqueWithTelemetry.length <= maxStations) {
+    return uniqueWithTelemetry;
+  }
+
+  const pm10Cap = Math.ceil(maxStations / 2);
+  const selected: Station[] = [];
+  const pickedIds = new Set<string>();
+
+  // Prefer dual PM2.5+PM10 stations first, then PM10-only stations
+  const pm10Candidates = [
+    ...uniqueWithTelemetry.filter(
+      (s) => isValidReading(s.latestPm25) && isValidReading(s.latestPm10)
+    ),
+    ...uniqueWithTelemetry.filter(
+      (s) => !isValidReading(s.latestPm25) && isValidReading(s.latestPm10)
+    ),
+  ];
+
+  for (const st of pm10Candidates) {
+    if (selected.length >= pm10Cap) break;
+    if (!pickedIds.has(st.id)) {
+      selected.push(st);
+      pickedIds.add(st.id);
+    }
+  }
+
+  // Fill remaining slots with freshest PM2.5 / remaining stations
+  for (const st of uniqueWithTelemetry) {
+    if (selected.length >= maxStations) break;
+    if (!pickedIds.has(st.id)) {
+      selected.push(st);
+      pickedIds.add(st.id);
+    }
+  }
+
+  return selected;
+}
+
 export async function handleGetAggregateSeriesRequest(
   event: APIGatewayProxyEvent,
   deps: AggregateHandlerDeps = {}
@@ -125,10 +188,10 @@ export async function handleGetAggregateSeriesRequest(
         { maxItems: 25, maxPages: 2 }
       );
 
-      targetStations = items
-        .map((it) => dynamoItemToStation(it))
-        .filter((s) => s.latestPm25 !== null || s.latestPm10 !== null)
-        .slice(0, 4);
+      targetStations = selectAggregateTargetStations(
+        items.map((it) => dynamoItemToStation(it)),
+        MAX_AGGREGATE_STATIONS
+      );
     }
 
     if (targetStations.length === 0) {
@@ -245,7 +308,20 @@ export async function handleGetAggregateSeriesRequest(
       });
     }
 
-    return jsonResponse(200, points, origin);
+    // Report actual historical pollutant availability across sampled stations (never assume sensor implies data)
+    const pm25StationsWithHistory = histories.filter((h) =>
+      h.hourly.some((s) => typeof s.pm25 === "number" && Number.isFinite(s.pm25))
+    ).length;
+    const pm10StationsWithHistory = histories.filter((h) =>
+      h.hourly.some((s) => typeof s.pm10 === "number" && Number.isFinite(s.pm10))
+    ).length;
+
+    return jsonResponse(200, points, origin, {
+      "X-Total-Returned": String(points.length),
+      "X-Sampled-Stations": String(histories.length),
+      "X-Pm25-Stations": String(pm25StationsWithHistory),
+      "X-Pm10-Stations": String(pm10StationsWithHistory),
+    });
   } catch (err) {
     console.error(
       "get-aggregate-series failed:",

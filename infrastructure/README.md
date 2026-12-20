@@ -243,4 +243,16 @@ sam local invoke ClearAirAssistantFunction --event tests/fixtures/assistant-even
   ```powershell
   aws apigateway create-deployment --rest-api-id <REST_API_ID> --stage-name dev --region ap-south-1 --description "Refresh dev stage for production CORS preflight"
   ```
+- **Completed `dev` Stage Refresh (Phase 9.2.1):**
+  - Previous deployment ID (rollback target): `sz0yh3` (`2026-12-19T20:15:57+05:30`)
+  - Current deployment ID: `097r5z` (`2026-12-20T14:14:05+05:30`)
+  - Drift note: Updating the `dev` stage's `deploymentId` outside CloudFormation points the stage at the latest reviewed OpenAPI `Body` (`PrimaryCorsOrigin=https://clearair.amplify.app`); stage throttling (`10/20` default, `1/3` on `POST /assistant/query`) and caching (`false`) are unchanged.
+  - Rollback command (if needed):
+    ```powershell
+    aws apigateway update-stage --rest-api-id y37ii0c8t0 --stage-name dev --region ap-south-1 --patch-operations op=replace,path=/deploymentId,value=sz0yh3
+    ```
+- **Latest Controlled Ingestion & Coverage Limitations (Phase 9.3, `2026-12-20T08:48:52Z`):**
+  - Single invocation status: `ok` (`28,363 ms`, `788` catalog stations, `30` enriched, `758` catalog-only updates, `7,262` measurements written, `0` HTTP `429` errors, `0` failed stations, `0` unprocessed DynamoDB writes).
+  - Resulting coverage: `49` stations with PM2.5 (`15` fresh, `13` delayed, `21` stale, `739` unavailable) and `18` stations with PM10 (`0` fresh, `13` delayed, `5` stale, `770` unavailable). `All Cities` 24h aggregate samples up to `4` stations (`X-Sampled-Stations: 4`, `X-Pm25-Stations: 4`, `X-Pm10-Stations: 1`; not a nationwide average).
+  - Metro gaps: Chennai (`12` catalog-only, `0` enriched), New Delhi (`1` enriched, stale), and Mumbai (`1` enriched, stale) remain outside the latest top-30 freshest OpenAQ window. Missing readings stay `null`/`Unavailable`.
 - **Active Runtime Defaults:** `ASSISTANT_PROVIDER=analytics` (Bedrock-independent), `IngestionScheduleState=DISABLED`, `IngestionTargetStationCount=30`, `MeasurementTtlDays=90`, `CloudWatchLogRetentionDays=7`.

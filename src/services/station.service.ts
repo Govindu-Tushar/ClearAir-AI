@@ -48,35 +48,40 @@ export function enrichStationWithFreshness(
   referenceClock: string | number,
   thresholds?: Partial<FreshnessThresholds>
 ): StationWithFreshness {
-  const latestFetched = Array.isArray(station.latestMeasurements);
+  const isValidReading = (v: number | null | undefined): v is number =>
+    typeof v === "number" && Number.isFinite(v);
+
+  const hasPm25 = isValidReading(station.latestPm25);
+  const hasPm10 = isValidReading(station.latestPm10);
+  // Upstream catalog timestamps (lastObservedAt) do NOT prove stored pollutant telemetry.
+  // Stations with neither valid PM2.5 nor PM10 (nor valid latestMeasurements) are unavailable.
   const hasAnyValid =
-    station.latestPm25 !== null ||
-    station.latestPm10 !== null ||
+    hasPm25 ||
+    hasPm10 ||
     Boolean(
-      station.latestMeasurements?.some((m) => m.value !== null && !m.isMissing)
-    ) ||
-    (!station.isSimulated && !latestFetched && Boolean(station.lastObservedAt));
+      station.latestMeasurements?.some(
+        (m) => isValidReading(m.value) && !m.isMissing
+      )
+    );
 
   // Only fall back to station.lastObservedAt when pollutant-specific timestamp is undefined
-  // (Demo stations) AND that pollutant actually has a non-null reading.
+  // (Demo stations) AND that pollutant actually has a valid numeric reading (0 is valid).
   // Missing pollutant channels (value === null) must never borrow another timestamp.
-  const pm25ObservedAt =
-    station.latestPm25 === null
-      ? null
-      : station.pm25ObservedAt !== undefined
-        ? station.pm25ObservedAt
-        : station.lastObservedAt;
-  const pm10ObservedAt =
-    station.latestPm10 === null
-      ? null
-      : station.pm10ObservedAt !== undefined
-        ? station.pm10ObservedAt
-        : station.lastObservedAt;
+  const pm25ObservedAt = !hasPm25
+    ? null
+    : station.pm25ObservedAt !== undefined
+      ? station.pm25ObservedAt
+      : station.lastObservedAt;
+  const pm10ObservedAt = !hasPm10
+    ? null
+    : station.pm10ObservedAt !== undefined
+      ? station.pm10ObservedAt
+      : station.lastObservedAt;
 
   const pm25Freshness = evaluateFreshness({
     observedAt: pm25ObservedAt,
     referenceClock,
-    hasValidMeasurement: station.latestPm25 !== null,
+    hasValidMeasurement: hasPm25,
     thresholds,
     isSimulated: station.isSimulated,
   });
@@ -84,7 +89,7 @@ export function enrichStationWithFreshness(
   const pm10Freshness = evaluateFreshness({
     observedAt: pm10ObservedAt,
     referenceClock,
-    hasValidMeasurement: station.latestPm10 !== null,
+    hasValidMeasurement: hasPm10,
     thresholds,
     isSimulated: station.isSimulated,
   });
@@ -96,7 +101,7 @@ export function enrichStationWithFreshness(
     freshness: evaluateFreshness({
       observedAt: m.observedAt,
       referenceClock,
-      hasValidMeasurement: m.value !== null && !m.isMissing,
+      hasValidMeasurement: isValidReading(m.value) && !m.isMissing,
       thresholds,
       isSimulated: m.isSimulated,
     }),
